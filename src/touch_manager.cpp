@@ -10,6 +10,7 @@ namespace {
 // ---------------------------------------------------------------------------
 // Zero-Conflict Software SPI Driver for XPT2046 (CLK=25, MOSI=32, MISO=39, CS=33)
 // Keeps hardware HSPI dedicated to TFT and hardware VSPI dedicated to microSD!
+// Command bytes and rotation mapping match Paul Stoffregen's XPT2046_Touchscreen.
 // ---------------------------------------------------------------------------
 int16_t  s_minX        = TS_MINX;
 int16_t  s_maxX        = TS_MAXX;
@@ -28,32 +29,36 @@ int16_t  s_downX       = 0;
 int16_t  s_downY       = 0;
 
 constexpr uint32_t POLL_INTERVAL_MS = 18;
-constexpr uint32_t DEBOUNCE_MS      = 160;
+constexpr uint32_t DEBOUNCE_MS      = 150;
 constexpr uint32_t LONG_PRESS_MS    = 600;
 
 inline uint16_t spiTransfer12(uint8_t cmd) {
-    // Shift out 8-bit command MSB-first
+    // Shift out 8-bit command MSB-first (SPI Mode 0: set MOSI while CLK low, latch on rising edge)
     for (int i = 7; i >= 0; --i) {
         digitalWrite(XPT2046_MOSI, (cmd >> i) & 1);
+        delayMicroseconds(2);
         digitalWrite(XPT2046_CLK, HIGH);
-        delayMicroseconds(1);
+        delayMicroseconds(2);
         digitalWrite(XPT2046_CLK, LOW);
-        delayMicroseconds(1);
     }
-    // Clock in 16 bits and keep upper 12 bits (MSB-first, 1 busy clock + 12 data bits)
+    digitalWrite(XPT2046_MOSI, LOW);
+
+    // Clock in 16 bits (1 busy bit + 12 data bits + 3 trailing zeros)
     uint16_t val = 0;
     for (int i = 0; i < 16; ++i) {
-        digitalWrite(XPT2046_CLK, HIGH);
         delayMicroseconds(1);
+        digitalWrite(XPT2046_CLK, HIGH);
+        delayMicroseconds(2);
         val = (val << 1) | (digitalRead(XPT2046_MISO) & 1);
         digitalWrite(XPT2046_CLK, LOW);
-        delayMicroseconds(1);
     }
     return (val >> 3) & 0x0FFF;
 }
 
 bool readRawSample(int16_t& outX, int16_t& outY, int16_t& outZ) {
     digitalWrite(XPT2046_CS, LOW);
+    delayMicroseconds(2);
+
     int16_t z1 = static_cast<int16_t>(spiTransfer12(0xB1));
     int16_t z2 = static_cast<int16_t>(spiTransfer12(0xC1));
     int16_t z  = z1 + 4095 - z2;
@@ -61,20 +66,38 @@ bool readRawSample(int16_t& outX, int16_t& outY, int16_t& outZ) {
 
     int16_t x = 0, y = 0;
     if (z >= TS_MIN_PRESSURE) {
-        x = static_cast<int16_t>(spiTransfer12(0xD1));  // Differential X (stay powered)
-        y = static_cast<int16_t>(spiTransfer12(0x90));  // Differential Y + power down
+        // XPT2046 standard command mapping matching XPT2046_Touchscreen:
+        //   0x91 -> X-axis differential (12-bit)
+        //   0xD1 -> Y-axis differential (12-bit)
+        //   0x90 -> dummy read with power-down (PD=00)
+        x = static_cast<int16_t>(spiTransfer12(0x91));
+        y = static_cast<int16_t>(spiTransfer12(0xD1));
+        spiTransfer12(0x90);
     } else {
-        spiTransfer12(0x90);  // Power down cleanly
+        spiTransfer12(0x90);
     }
+
     digitalWrite(XPT2046_CS, HIGH);
 
-    // Apply panel rotation matching XPT2046_Touchscreen landscape conventions
-    if (s_rotation == ROT_LANDSCAPE_RIGHT) {
-        outX = 4095 - y;
-        outY = x;
-    } else {
-        outX = y;
-        outY = 4095 - x;
+    // Exact rotation normalization matching XPT2046_Touchscreen.cpp
+    switch (s_rotation) {
+        case 0:
+            outX = 4095 - y;
+            outY = x;
+            break;
+        case 1:  // Landscape (USB on right — standard CYD)
+            outX = x;
+            outY = y;
+            break;
+        case 2:
+            outX = y;
+            outY = 4095 - x;
+            break;
+        case 3:  // Landscape flipped (USB on left)
+        default:
+            outX = 4095 - x;
+            outY = 4095 - y;
+            break;
     }
     outZ = z;
     return z >= TS_MIN_PRESSURE;
@@ -261,7 +284,11 @@ TouchEvent pollEvent(int16_t& screenX, int16_t& screenY) {
             int16_t x3 = x1, y3 = y1, z3 = 0;
             readRawSample(x2, y2, z2);
             readRawSample(x3, y3, z3);
-            mapRaw(median3(x1, x2, x3), median3(y1, y2, y3), s_downX, s_downY);
+            int16_t rx = median3(x1, x2, x3);
+            int16_t ry = median3(y1, y2, y3);
+            mapRaw(rx, ry, s_downX, s_downY);
+            Serial.printf("[touch] raw=(%d,%d,z=%d) rot=%u -> (%d,%d)\n",
+                          rx, ry, z1, s_rotation, s_downX, s_downY);
             s_isDown    = true;
             s_longFired = false;
             s_downMs    = nowMs;

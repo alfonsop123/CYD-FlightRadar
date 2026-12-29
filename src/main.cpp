@@ -13,6 +13,7 @@
 #include "radar_ui.h"
 #include "sd_logger.h"
 #include "settings.h"
+#include "settings_menu.h"
 #include "touch_manager.h"
 
 namespace {
@@ -35,6 +36,8 @@ float    g_currentFps      = 0.0f;
 float    g_smoothedDuty    = BL_DEFAULT_DUTY;
 bool     g_lastQuietActive = false;
 bool     g_tempMuted       = false;
+bool     g_inSettingsMenu  = false;
+uint32_t g_menuOpenedMs    = 0;
 
 uint32_t frameIntervalMs() {
     uint8_t fps = g_settings.fpsCap;
@@ -196,7 +199,21 @@ void resumeBackgroundTasks() {
     }
 }
 
+void openOnDeviceSettings() {
+    g_inSettingsMenu = true;
+    g_menuOpenedMs   = millis();
+    SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+}
+
+void closeOnDeviceSettings() {
+    g_inSettingsMenu = false;
+    g_ui.applyDisplaySettings(g_settings);
+    applyBacklightImmediate(g_settings.brightness);
+    g_ui.drawStaticFrame(g_settings, g_tempMuted);
+}
+
 void reopenConfigPortal() {
+    g_inSettingsMenu = false;
     Serial.println("[main] Opening configuration portal (pausing ADS-B & LAN server)...");
     pauseBackgroundTasks();
     ConfigPortal::openOnDemand(g_settings, g_tft);
@@ -291,10 +308,15 @@ void loop() {
     switch (lanAct) {
         case LAN_ACTION_SETTINGS_CHANGED:
             applyTouchAndDisplay();
-            g_ui.drawStaticFrame(g_settings, g_tempMuted);
+            if (g_inSettingsMenu) {
+                SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+            } else {
+                g_ui.drawStaticFrame(g_settings, g_tempMuted);
+            }
             AdsbClient::updateSettings(g_settings, true);
             break;
         case LAN_ACTION_CALIBRATE:
+            g_inSettingsMenu = false;
             g_settings.runTouchCalNext = true;
             maybeRunTouchCalibration();
             g_ui.drawStaticFrame(g_settings, g_tempMuted);
@@ -302,7 +324,14 @@ void loop() {
         case LAN_ACTION_TOGGLE_MUTE:
             g_tempMuted = !g_tempMuted;
             if (g_tempMuted) AudioAlerts::stop();
-            g_ui.showToast(g_tempMuted ? "AUDIO MUTED" : "AUDIO ON", nowMs);
+            if (g_inSettingsMenu) {
+                SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+            } else {
+                g_ui.showToast(g_tempMuted ? "AUDIO MUTED" : "AUDIO ON", nowMs);
+            }
+            break;
+        case LAN_ACTION_TEST_BEEP:
+            AudioAlerts::playConfirmBeep();
             break;
         case LAN_ACTION_REFRESH:
             AdsbClient::triggerRefresh();
@@ -323,61 +352,97 @@ void loop() {
             break;
     }
 
-    // Handle resistive touch events
+    // Handle resistive touch events (routes to On-Device Settings Menu or Radar UI)
     int16_t tx = 0, ty = 0;
     TouchEvent ev = TouchManager::pollEvent(tx, ty);
     if (ev != TOUCH_NONE) {
-        const LangStrings& L = i18n(g_settings.language);
-        bool isLong = (ev == TOUCH_LONG_PRESS);
-        UiAction action = g_ui.handleTouch(isLong, tx, ty, g_snapshot, g_settings, nowMs);
-
-        switch (action) {
-            case UI_ACTION_CYCLE_RADIUS: {
-                g_settings.radiusNm = SettingsStore::nextRadiusNm(g_settings.radiusNm);
-                SettingsStore::save(g_settings);
-                AdsbClient::updateSettings(g_settings, true);
-                char msg[28];
-                float rDisp = (g_settings.units == UNIT_KM) ? (g_settings.radiusNm * NM_TO_KM) : g_settings.radiusNm;
-                snprintf(msg, sizeof(msg), "%.0f %s", rDisp, g_settings.units == UNIT_KM ? "KM" : "NM");
-                g_ui.showToast(msg, nowMs);
-                break;
-            }
-            case UI_ACTION_CYCLE_FILTER:
-                g_settings.altFilter = static_cast<uint8_t>((g_settings.altFilter + 1) % FILTER_COUNT);
-                SettingsStore::save(g_settings);
-                g_ui.showToast(filterLabel(g_settings.altFilter, L), nowMs);
-                break;
-            case UI_ACTION_TOGGLE_UNITS:
-                g_settings.units = (g_settings.units == UNIT_KM) ? UNIT_NM : UNIT_KM;
-                SettingsStore::save(g_settings);
-                AdsbClient::updateSettings(g_settings, false);
-                g_ui.showToast(g_settings.units == UNIT_KM ? "KM / KM/H" : "NM / KT", nowMs);
-                break;
-            case UI_ACTION_CYCLE_THEME:
-                g_settings.theme = static_cast<uint8_t>((g_settings.theme + 1) % THEME_COUNT);
-                SettingsStore::save(g_settings);
-                g_ui.setActiveTheme(g_settings.theme);
-                g_ui.showToast(themeLabel(g_settings.theme, L), nowMs);
-                break;
-            case UI_ACTION_TOGGLE_MUTE:
-                g_tempMuted = !g_tempMuted;
-                if (g_tempMuted) AudioAlerts::stop();
-                g_ui.showToast(g_tempMuted ? "AUDIO MUTED" : "AUDIO ON", nowMs);
-                break;
-            case UI_ACTION_TARGET_SELECTED:
-                if (g_settings.routeLookup && !g_settings.demoMode) {
-                    AdsbClient::requestTargetInfo(g_ui.lockedCallsign(), g_ui.lockedHex());
+        if (g_inSettingsMenu) {
+            if (ev == TOUCH_TAP && (nowMs - g_menuOpenedMs) >= 150UL) {
+                MenuAction ma = SettingsMenu::handleTap(tx, ty, g_settings, g_tempMuted, g_tft);
+                switch (ma) {
+                    case MENU_CHANGED_DISPLAY:
+                        SettingsStore::save(g_settings);
+                        applyBacklightImmediate(g_settings.brightness);
+                        g_ui.applyDisplaySettings(g_settings);
+                        break;
+                    case MENU_CHANGED_FEED:
+                        SettingsStore::save(g_settings);
+                        AdsbClient::updateSettings(g_settings, true);
+                        break;
+                    case MENU_AUDIO_TEST:
+                        SettingsStore::save(g_settings);
+                        AudioAlerts::playConfirmBeep();
+                        break;
+                    case MENU_CALIBRATE:
+                        g_settings.runTouchCalNext = true;
+                        maybeRunTouchCalibration();
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    case MENU_LAUNCH_AP:
+                        reopenConfigPortal();
+                        break;
+                    case MENU_CLOSE:
+                        closeOnDeviceSettings();
+                        break;
+                    case MENU_NONE:
+                    default:
+                        break;
                 }
-                break;
-            case UI_ACTION_TARGET_CLEARED:
-                AdsbClient::requestTargetInfo(nullptr, nullptr);
-                break;
-            case UI_ACTION_OPEN_CONFIG:
-                reopenConfigPortal();
-                break;
-            case UI_ACTION_NONE:
-            default:
-                break;
+            }
+        } else {
+            const LangStrings& L = i18n(g_settings.language);
+            bool isLong = (ev == TOUCH_LONG_PRESS);
+            UiAction action = g_ui.handleTouch(isLong, tx, ty, g_snapshot, g_settings, nowMs);
+
+            switch (action) {
+                case UI_ACTION_CYCLE_RADIUS: {
+                    g_settings.radiusNm = SettingsStore::nextRadiusNm(g_settings.radiusNm);
+                    SettingsStore::save(g_settings);
+                    AdsbClient::updateSettings(g_settings, true);
+                    char msg[28];
+                    float rDisp = (g_settings.units == UNIT_KM) ? (g_settings.radiusNm * NM_TO_KM) : g_settings.radiusNm;
+                    snprintf(msg, sizeof(msg), "%.0f %s", rDisp, g_settings.units == UNIT_KM ? "KM" : "NM");
+                    g_ui.showToast(msg, nowMs);
+                    break;
+                }
+                case UI_ACTION_CYCLE_FILTER:
+                    g_settings.altFilter = static_cast<uint8_t>((g_settings.altFilter + 1) % FILTER_COUNT);
+                    SettingsStore::save(g_settings);
+                    g_ui.showToast(filterLabel(g_settings.altFilter, L), nowMs);
+                    break;
+                case UI_ACTION_TOGGLE_UNITS:
+                    g_settings.units = (g_settings.units == UNIT_KM) ? UNIT_NM : UNIT_KM;
+                    SettingsStore::save(g_settings);
+                    AdsbClient::updateSettings(g_settings, false);
+                    g_ui.showToast(g_settings.units == UNIT_KM ? "KM / KM/H" : "NM / KT", nowMs);
+                    break;
+                case UI_ACTION_CYCLE_THEME:
+                    g_settings.theme = static_cast<uint8_t>((g_settings.theme + 1) % THEME_COUNT);
+                    SettingsStore::save(g_settings);
+                    g_ui.setActiveTheme(g_settings.theme);
+                    g_ui.showToast(themeLabel(g_settings.theme, L), nowMs);
+                    break;
+                case UI_ACTION_TOGGLE_MUTE:
+                    g_tempMuted = !g_tempMuted;
+                    if (g_tempMuted) AudioAlerts::stop();
+                    g_ui.showToast(g_tempMuted ? "AUDIO MUTED" : "AUDIO ON", nowMs);
+                    break;
+                case UI_ACTION_TARGET_SELECTED:
+                    if (g_settings.routeLookup && !g_settings.demoMode) {
+                        AdsbClient::requestTargetInfo(g_ui.lockedCallsign(), g_ui.lockedHex());
+                    }
+                    break;
+                case UI_ACTION_TARGET_CLEARED:
+                    AdsbClient::requestTargetInfo(nullptr, nullptr);
+                    break;
+                case UI_ACTION_OPEN_CONFIG:
+                    openOnDeviceSettings();
+                    break;
+                case UI_ACTION_NONE:
+                default:
+                    break;
+            }
         }
     }
 
@@ -385,7 +450,7 @@ void loop() {
     updateAlertLed(g_snapshot, quietActive, nowMs);
 
     uint32_t intervalMs = frameIntervalMs();
-    if ((nowMs - g_lastRenderMs) >= intervalMs) {
+    if (!g_inSettingsMenu && (nowMs - g_lastRenderMs) >= intervalMs) {
         g_lastRenderMs = nowMs;
         g_ui.render(g_snapshot, g_settings, quietActive, g_tempMuted, SdLogger::isMounted(), nowMs);
         ++g_framesInWindow;

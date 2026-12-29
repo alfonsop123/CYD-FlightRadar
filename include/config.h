@@ -6,7 +6,7 @@
 // Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "1.4.0"
+#define APP_VERSION         "1.5.0"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
 #define MDNS_HOSTNAME       "cyd-flightradar"
@@ -105,15 +105,15 @@
 #define BTN_RANGE_W         78
 #define BTN_RANGE_H         26
 
-// Bottom row split: [CFG] + [MUTE]
+// Bottom row split: [CFG] + larger finger-friendly [MUTE]
 #define BTN_CFG_X           238
 #define BTN_CFG_Y           209
-#define BTN_CFG_W           50
+#define BTN_CFG_W           44
 #define BTN_CFG_H           26
 
-#define BTN_MUTE_X          291
+#define BTN_MUTE_X          285
 #define BTN_MUTE_Y          209
-#define BTN_MUTE_W          25
+#define BTN_MUTE_W          31
 #define BTN_MUTE_H          26
 
 #define AIRCRAFT_TAP_RADIUS 20

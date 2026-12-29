@@ -888,12 +888,12 @@ void RadarUI::drawButtons(const AppSettings& settings, bool isMuted,
     uint16_t cBg = highlightCfg ? COL_BORDER : COL_BTN_CFG_BG;
     _tft.fillRoundRect(BTN_CFG_X, BTN_CFG_Y, BTN_CFG_W, BTN_CFG_H, 4, cBg);
     _tft.drawRoundRect(BTN_CFG_X, BTN_CFG_Y, BTN_CFG_W, BTN_CFG_H, 4, COL_BORDER);
-    drawGearIcon(BTN_CFG_X + 12, BTN_CFG_Y + BTN_CFG_H / 2, COL_WHITE, cBg);
+    drawGearIcon(BTN_CFG_X + 11, BTN_CFG_Y + BTN_CFG_H / 2, COL_WHITE, cBg);
     _tft.setTextDatum(ML_DATUM);
     _tft.setTextColor(COL_WHITE, cBg);
-    _tft.drawString(L.cfg, BTN_CFG_X + 22, BTN_CFG_Y + BTN_CFG_H / 2 + 1, 1);
+    _tft.drawString(L.cfg, BTN_CFG_X + 21, BTN_CFG_Y + BTN_CFG_H / 2 + 1, 1);
 
-    // 1-Tap Mute/Unmute button (right)
+    // Larger 1-Tap Mute/Unmute button (right)
     uint16_t mBg = isMuted ? 0x4000 : COL_BTN_CFG_BG;
     _tft.fillRoundRect(BTN_MUTE_X, BTN_MUTE_Y, BTN_MUTE_W, BTN_MUTE_H, 4, mBg);
     _tft.drawRoundRect(BTN_MUTE_X, BTN_MUTE_Y, BTN_MUTE_W, BTN_MUTE_H, 4, isMuted ? COL_ERROR : COL_BORDER);

@@ -3,152 +3,143 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CYD-FlightRadar Web Flasher</title>
+  <title>CYD-FlightRadar — Web Flasher &amp; Setup Guide</title>
   <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #07100a;
-      --card: #0d1a11;
-      --border: #1d4a2b;
+      --bg: #061009;
+      --card: #0c1b11;
+      --card2: #09150d;
+      --border: #1d4b2c;
       --accent: #39ff74;
-      --accent-dim: #1e9e46;
-      --text: #e6f4ea;
-      --muted: #8ea896;
+      --cyan: #38bdf8;
       --warn: #ffb347;
+      --text: #e8f5ec;
+      --muted: #8fa998;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 2rem 1rem 3rem;
+      padding: 2rem 1rem 3.5rem;
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       background:
-        radial-gradient(circle at 50% 0%, rgba(57, 255, 116, 0.08), transparent 50%),
+        radial-gradient(circle at 50% -10%, rgba(57, 255, 116, 0.11), transparent 48%),
         var(--bg);
       color: var(--text);
       line-height: 1.55;
     }
-    main {
-      max-width: 760px;
-      margin: 0 auto;
-    }
-    header {
-      text-align: center;
-      margin-bottom: 2rem;
-    }
-    .radar-badge {
+    main { max-width: 860px; margin: 0 auto; }
+    header { text-align: center; margin-bottom: 2rem; }
+    .badge {
       display: inline-block;
-      padding: 0.25rem 0.75rem;
+      padding: 0.25rem 0.8rem;
       border: 1px solid var(--border);
       border-radius: 999px;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       letter-spacing: 0.08em;
       text-transform: uppercase;
       color: var(--accent);
-      background: rgba(57, 255, 116, 0.06);
-      margin-bottom: 0.75rem;
+      background: rgba(57, 255, 116, 0.07);
+      margin-bottom: 0.7rem;
     }
-    h1 {
-      margin: 0.25rem 0 0.5rem;
-      font-size: clamp(1.8rem, 4vw, 2.5rem);
-      color: #fff;
-    }
-    header p {
-      margin: 0 auto;
-      max-width: 560px;
-      color: var(--muted);
-    }
+    h1 { margin: 0.2rem 0 0.5rem; font-size: clamp(1.9rem, 4vw, 2.7rem); color: #fff; }
+    h2 { margin: 0 0 0.75rem; font-size: 1.25rem; color: #fff; }
+    h3 { margin: 0 0 0.45rem; font-size: 1rem; color: var(--accent); }
+    header p { margin: 0 auto; max-width: 600px; color: var(--muted); }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
       gap: 1rem;
-      margin-bottom: 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    .grid3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.9rem;
+      margin-top: 0.6rem;
     }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
       padding: 1.25rem 1.35rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.75rem;
+      margin-bottom: 1rem;
     }
-    .card h2 {
-      margin: 0;
-      font-size: 1.15rem;
-      color: #fff;
-    }
-    .card p {
-      margin: 0;
-      font-size: 0.92rem;
-      color: var(--muted);
-      flex: 1;
+    .subcard {
+      background: var(--card2);
+      border: 1px solid #163a22;
+      border-radius: 10px;
+      padding: 0.95rem 1rem;
     }
     .tag {
       display: inline-block;
-      font-size: 0.75rem;
-      padding: 0.15rem 0.5rem;
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 0.16rem 0.55rem;
       border-radius: 6px;
       background: rgba(57, 255, 116, 0.12);
       color: var(--accent);
-      margin-bottom: 0.2rem;
-      width: fit-content;
+      margin-bottom: 0.45rem;
+    }
+    .tag.cyan { background: rgba(56, 189, 248, 0.12); color: var(--cyan); }
+    p { margin: 0.3rem 0 0.7rem; color: var(--muted); font-size: 0.93rem; }
+    p:last-child { margin-bottom: 0; }
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 99px;
+      background: #166534;
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.85rem;
+      margin-right: 0.45rem;
+      vertical-align: middle;
     }
     esp-web-install-button {
       --esp-tools-button-color: #15803d;
       --esp-tools-button-text-color: #ffffff;
       --esp-tools-button-border-radius: 8px;
     }
-    .btn-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.75rem;
-      margin-top: 0.25rem;
-    }
-    .dl-link {
-      font-size: 0.85rem;
-      color: var(--accent);
-      text-decoration: none;
-    }
+    .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem; margin-top: 0.8rem; }
+    .dl-link { font-size: 0.86rem; color: var(--accent); text-decoration: none; }
     .dl-link:hover { text-decoration: underline; }
-    .steps {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 1.25rem 1.5rem;
-    }
-    .steps h3 {
-      margin-top: 0;
-      color: #fff;
-    }
-    .steps ol {
-      margin: 0.5rem 0 0;
-      padding-left: 1.25rem;
-      color: var(--muted);
-    }
-    .steps li { margin-bottom: 0.45rem; }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.9em;
+      font-size: 0.88em;
       color: var(--accent);
       background: rgba(57, 255, 116, 0.08);
       padding: 0.1rem 0.35rem;
       border-radius: 4px;
     }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin-top: 0.5rem; }
+    th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid #163320; }
+    th { color: var(--accent); font-weight: 600; }
+    td { color: var(--muted); }
     .note {
-      margin-top: 1rem;
+      margin-top: 0.85rem;
       padding: 0.75rem 1rem;
       border-left: 3px solid var(--warn);
       background: rgba(255, 179, 71, 0.08);
-      color: #f3d7a4;
+      color: #f4d8a5;
       font-size: 0.88rem;
       border-radius: 0 8px 8px 0;
     }
+    details {
+      border-top: 1px solid #163320;
+      padding: 0.65rem 0;
+    }
+    details:first-of-type { border-top: none; }
+    summary { cursor: pointer; font-weight: 600; color: #fff; }
+    summary:hover { color: var(--accent); }
+    details p { margin-top: 0.45rem; }
     footer {
       text-align: center;
       margin-top: 2rem;
-      font-size: 0.85rem;
+      font-size: 0.86rem;
       color: var(--muted);
     }
     footer a { color: var(--accent); text-decoration: none; }
@@ -157,60 +148,136 @@
 <body>
   <main>
     <header>
-      <div class="radar-badge">ESP32-2432S028R &bull; Live ADS-B Radar</div>
+      <div class="badge">ESP32-2432S028R &bull; v1.5.0 &bull; Free &amp; Open Source</div>
       <h1>CYD-FlightRadar</h1>
       <p>
-        Flash your Cheap Yellow Display directly from Chrome or Edge over USB.
-        No IDE, drivers setup, or hardcoded credentials required.
+        Turn your Cheap Yellow Display into a live dual-core ADS-B flight radar in 2 minutes.
+        Flash straight from Chrome or Edge, then set your location by typing your city or address.
       </p>
     </header>
 
-    <section class="grid">
-      <article class="card">
-        <span class="tag">Single Micro-USB (Original)</span>
-        <h2>ILI9341 Panel</h2>
-        <p>
-          Standard ESP32-2432S028R boards with one Micro-USB port and an ILI9341 display driver.
-          Color inversion can still be toggled later in the Wi-Fi setup portal.
-        </p>
-        <div class="btn-row">
-          <esp-web-install-button manifest="manifest-ili9341.json"></esp-web-install-button>
-          <a class="dl-link" href="firmware/cyd-flightradar-ili9341-merged.bin">Download .bin</a>
-        </div>
-      </article>
+    <!-- STEP 1: FLASH -->
+    <section class="card">
+      <h2><span class="step-num">1</span>Pick Your Board &amp; Flash</h2>
+      <p>Plug your CYD into a computer using a <strong>data-capable USB cable</strong> (some charging cables only carry power). Not sure which variant you have? Just count the USB ports on the side.</p>
 
-      <article class="card">
-        <span class="tag">Micro-USB + USB-C (2USB)</span>
-        <h2>ST7789 Panel</h2>
-        <p>
-          Newer dual-USB ESP32-2432S028R revisions using the ST7789 driver (BGR order,
-          inversion enabled by default). Adjustable in the setup portal if colors look negative.
-        </p>
-        <div class="btn-row">
-          <esp-web-install-button manifest="manifest-st7789.json"></esp-web-install-button>
-          <a class="dl-link" href="firmware/cyd-flightradar-st7789-merged.bin">Download .bin</a>
-        </div>
-      </article>
+      <div class="grid" style="margin-top:0.85rem;margin-bottom:0">
+        <article class="subcard">
+          <span class="tag">1 Port: Micro-USB Only</span>
+          <h3>ILI9341 Panel (Original CYD)</h3>
+          <p>Classic ESP32-2432S028R with a single Micro-USB port. Inversion is off by default (toggleable anytime in Settings).</p>
+          <div class="btn-row">
+            <esp-web-install-button manifest="manifest-ili9341.json"></esp-web-install-button>
+            <a class="dl-link" href="firmware/cyd-flightradar-ili9341-merged.bin">Download .bin</a>
+          </div>
+        </article>
+
+        <article class="subcard">
+          <span class="tag cyan">2 Ports: Micro-USB + USB-C</span>
+          <h3>ST7789 Panel (2USB CYD)</h3>
+          <p>Newer dual-USB ESP32-2432S028R revision using the ST7789 driver (BGR order, inversion enabled by default).</p>
+          <div class="btn-row">
+            <esp-web-install-button manifest="manifest-st7789.json"></esp-web-install-button>
+            <a class="dl-link" href="firmware/cyd-flightradar-st7789-merged.bin">Download .bin</a>
+          </div>
+        </article>
+      </div>
+
+      <div class="note">
+        <strong>No serial port listed?</strong> Install the USB-to-serial driver for your board (<strong>CH340</strong> or <strong>CP2102</strong>) and use desktop Chrome, Edge, or another Chromium browser.
+      </div>
     </section>
 
-    <section class="steps">
-      <h3>First-Boot Setup</h3>
-      <ol>
-        <li>Plug your CYD into your computer with a <strong>data-capable USB cable</strong>.</li>
-        <li>Click <strong>Install</strong> on the card matching your board and select the serial port.</li>
-        <li>Once flashing finishes, connect your phone to the Wi-Fi network <code>CYD-FlightRadar-Setup</code>.</li>
-        <li>In the captive portal (<code>http://192.168.4.1</code>), enter your Wi-Fi credentials, home latitude/longitude, radar radius, data source, units, and display preferences, then tap <strong>Save</strong>.</li>
-        <li>Tap any aircraft dot on the radar to lock its telemetry, tap the range button to cycle radius, or tap the gear (<code>CFG</code>) button to reopen setup anytime.</li>
-      </ol>
-      <div class="note">
-        <strong>Browser requirement:</strong> Web Serial flashing works in desktop Chrome, Edge, or Chromium-based browsers over HTTPS.
-        If the screen appears inverted after flashing, tap <code>CFG</code> (or hold the <code>BOOT</code> button during power-up) and toggle <em>Invert display colors</em>.
+    <!-- STEP 2: CONNECT WI-FI -->
+    <section class="card">
+      <h2><span class="step-num">2</span>Connect to Wi-Fi (First Boot)</h2>
+      <p>After flashing finishes, your CYD starts a tiny setup hotspot and glows its blue LED:</p>
+      <table>
+        <tbody>
+          <tr><th>Hotspot Name (SSID)</th><td><code>CYD-FlightRadar-Setup</code></td></tr>
+          <tr><th>Setup Page URL</th><td><code>http://192.168.4.1</code> (usually opens automatically)</td></tr>
+          <tr><th>What to enter</th><td>Pick your home Wi-Fi &amp; password (coordinates are <strong>optional</strong> here — you can search by address in Step 3!)</td></tr>
+        </tbody>
+      </table>
+      <p style="margin-top:0.75rem">Tip: Want to test without Wi-Fi right away? Check <strong>Start in Demo Mode</strong> on that page to watch 11 simulated flights immediately.</p>
+    </section>
+
+    <!-- STEP 3: 3 EASY WAYS TO CONFIGURE -->
+    <section class="card">
+      <h2><span class="step-num">3</span>Configure Everything (3 Easy Ways)</h2>
+      <p>Once online, you have <strong>three</strong> flexible ways to change settings — pick whichever is easiest:</p>
+
+      <div class="grid3">
+        <div class="subcard">
+          <h3>A. Home Wi-Fi Web App</h3>
+          <p><strong>Recommended!</strong> Open <code>http://cyd-flightradar.local/</code> (or the IP shown on the CYD screen) from any phone or PC on your Wi-Fi.</p>
+          <p>Includes <strong>Search by Address / City</strong> (no hunting for lat/lon!), 4 clean tabs, live flight table, watchlist chips, airport search, quiet hours, microSD CSV logs, <code>config.json</code> backup, and wireless <strong>OTA updates</strong>.</p>
+        </div>
+
+        <div class="subcard">
+          <h3>B. On-Device Touch Menu</h3>
+          <p>Tap <strong>CFG</strong> at the bottom-right of the radar screen anytime — no phone needed!</p>
+          <p>Big finger-friendly tiles let you switch themes, units, filters, brightness, color inversion, heading-up mode, audio, language, demo mode, run touch calibration, or launch the Wi-Fi AP portal.</p>
+        </div>
+
+        <div class="subcard">
+          <h3>C. Wi-Fi AP Portal</h3>
+          <p>Tap <strong>CFG &rarr; WI-FI AP</strong> (or hold the physical <code>BOOT</code> button on the back while powering on) to reopen <code>CYD-FlightRadar-Setup</code> at <code>192.168.4.1</code> — useful if you change routers.</p>
+        </div>
       </div>
+    </section>
+
+    <!-- TOUCH CONTROLS CHEAT SHEET -->
+    <section class="card">
+      <h2>Touch Controls &amp; Shortcuts</h2>
+      <table>
+        <thead><tr><th>Action</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>Tap an aircraft</td><td>Lock target &amp; show callsign, route/airline (or aircraft model), distance, bearing, altitude, speed, heading, VS &amp; squawk</td></tr>
+          <tr><td>Tap empty radar / card</td><td>Clear target lock</td></tr>
+          <tr><td>Tap <code>RADAR</code> header</td><td>Toggle units live (<code>NM/KT</code> &harr; <code>KM/KMH</code>)</td></tr>
+          <tr><td>Tap Range button</td><td>Cycle range: <code>10 &rarr; 25 &rarr; 50 &rarr; 100 &rarr; 150 &rarr; 250 nm</code></td></tr>
+          <tr><td>Hold Range button (0.6s)</td><td>Cycle filter: <code>ALL &rarr; AIR &rarr; &lt;10K &rarr; 28K+ &rarr; MIL &rarr; WATCH</code></td></tr>
+          <tr><td>Tap <code>CFG</code> button</td><td>Open On-Device Settings Menu (also shows your LAN web IP!)</td></tr>
+          <tr><td>Hold <code>CFG</code> button (0.6s)</td><td>Cycle color theme live (Green, Amber, Cyan, Stealth, Night Red)</td></tr>
+          <tr><td>Tap Speaker icon</td><td>1-tap Mute / Unmute audio alerts</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- TROUBLESHOOTING FAQ -->
+    <section class="card">
+      <h2>Troubleshooting &amp; FAQ</h2>
+      <details>
+        <summary>Colors look negative or the background is bright white</summary>
+        <p>Tap <strong>CFG &rarr; INVERT</strong> directly on the screen (or toggle <em>Invert display colors</em> in the web dashboard). Different CYD batches ship with slightly different panel inversion settings.</p>
+      </details>
+      <details>
+        <summary>Screen stays completely white after flashing</summary>
+        <p>You flashed the other panel variant. Return to Step 1 and flash <strong>ST7789</strong> if you tried ILI9341 (or vice versa).</p>
+      </details>
+      <details>
+        <summary>Touch feels offset or mirrored on my clone CYD</summary>
+        <p>Open <code>http://cyd-flightradar.local/</code> &rarr; <strong>4. System &amp; Tools &rarr; Touch Calibration Wizard</strong> (or toggle <em>Invert touch X / Y</em>). Tapping two crosshairs saves exact per-board bounds to memory.</p>
+      </details>
+      <details>
+        <summary>How do I update firmware without a USB cable?</summary>
+        <p>From <code>v1.4.0+</code>, open <code>http://cyd-flightradar.local/</code> &rarr; <strong>4. System &amp; Tools &rarr; Check &amp; Install GitHub OTA</strong>. Your CYD downloads the matching release binary over Wi-Fi, shows a progress bar, and reboots automatically.</p>
+      </details>
+      <details>
+        <summary>How do speaker alerts &amp; Watchlist work?</summary>
+        <p>Audio uses the CYD speaker header (<code>GPIO 26</code>) and is off by default. Enable it in <strong>3. Alerts &amp; Audio</strong> and click <strong>Test Speaker Beep</strong>. Watchlist accepts comma-separated entries matching airline/callsign prefixes (<code>DAL</code>, <code>RCH</code>), tail numbers (<code>N123AB</code>), aircraft types (<code>B744</code>, <code>A388</code>, <code>C17</code>), or ICAO hex codes.</p>
+      </details>
+      <details>
+        <summary>Does microSD logging break the touchscreen?</summary>
+        <p>No — TFT display uses hardware <code>HSPI</code>, microSD uses hardware <code>VSPI</code>, and XPT2046 touch uses its own conflict-free software SPI bus, so all three run together cleanly.</p>
+      </details>
     </section>
 
     <footer>
       Open source under the MIT License &bull;
-      <a href="https://github.com/alfonsop123/CYD-FlightRadar">View Source on GitHub</a> &bull;
+      <a href="https://github.com/alfonsop123/CYD-FlightRadar">GitHub Repo</a> &bull;
+      <a href="https://github.com/alfonsop123/CYD-FlightRadar/releases">Releases</a> &bull;
       <a href="mailto:github@multiple-uses.site">Support</a>
     </footer>
   </main>
