@@ -65,6 +65,42 @@ const char* shortTheme(uint8_t t, const LangStrings& L) {
 
 namespace SettingsMenu {
 
+void drawFirstBootChooser(TFT_eSPI& tft) {
+    tft.fillScreen(COL_BLACK);
+    tft.drawRoundRect(6, 6, SCREEN_W - 12, SCREEN_H - 12, 8, COL_GRID_OUTER);
+
+    tft.setTextDatum(TC_DATUM);
+    tft.setTextColor(COL_SWEEP_LEAD, COL_BLACK);
+    tft.drawString(APP_NAME, SCREEN_W / 2, 16, 4);
+    tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+    tft.drawString("Choose how to get started:", SCREEN_W / 2, 46, 2);
+
+    // 3 big finger-friendly cards
+    const char* titles[3] = {"1. WI-FI HOTSPOT SETUP", "2. ON-DEVICE SETTINGS", "3. TRY DEMO MODE"};
+    const char* subs[3]   = {"Connect phone -> 192.168.4.1", "Theme, invert, touch cal & more", "Live simulated radar (no Wi-Fi)"};
+    const uint16_t cols[3] = {COL_SWEEP_LEAD, COL_ALT_CRUISE, COL_ALT_CLIMB};
+    const uint16_t bgs[3]  = {0x0120, 0x0842, 0x2100};
+
+    for (int i = 0; i < 3; ++i) {
+        int16_t bx = 20, by = 72 + i * 50, bw = SCREEN_W - 40, bh = 42;
+        tft.fillRoundRect(bx, by, bw, bh, 7, bgs[i]);
+        tft.drawRoundRect(bx, by, bw, bh, 7, cols[i]);
+        tft.setTextDatum(MC_DATUM);
+        tft.setTextColor(cols[i], bgs[i]);
+        tft.drawString(titles[i], SCREEN_W / 2, by + 14, 2);
+        tft.setTextColor(COL_WHITE, bgs[i]);
+        tft.drawString(subs[i], SCREEN_W / 2, by + 31, 1);
+    }
+}
+
+FirstBootChoice handleFirstBootTap(int16_t sx, int16_t sy) {
+    if (sx < 16 || sx > SCREEN_W - 16) return FB_NONE;
+    if (sy >= 72 && sy < 114)  return FB_WIFI_AP;
+    if (sy >= 122 && sy < 164) return FB_ON_DEVICE;
+    if (sy >= 172 && sy < 214) return FB_DEMO;
+    return FB_NONE;
+}
+
 void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
     const LangStrings& L = i18n(settings.language);
     tft.fillScreen(COL_BLACK);

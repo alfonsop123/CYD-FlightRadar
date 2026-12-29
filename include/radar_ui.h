@@ -81,6 +81,7 @@ private:
     char     _lockedHex[8]       = {0};
     char     _lockedCallsign[10] = {0};
     uint32_t _lockedLastSeenMs   = 0;
+    uint8_t  _detailPage         = 0;  // 0 = flight summary, 1 = technical details
     bool     _hasLock            = false;
     bool     _sidebarDirty       = true;
     bool     _buttonsDirty       = true;
@@ -95,6 +96,9 @@ private:
     uint8_t   _lastLang         = 0xFF;
     uint8_t   _lastTheme        = 0xFF;
     uint8_t   _lastFilter       = 0xFF;
+    uint8_t   _lastLabelFmt     = 0xFF;
+    uint8_t   _lastDetailMask   = 0xFF;
+    uint8_t   _lastDetailPage   = 0xFF;
     int32_t   _lastMinAlt       = -1;
     int32_t   _lastMaxAlt       = -1;
     int8_t    _lastRssi         = 0;

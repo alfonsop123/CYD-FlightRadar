@@ -7,6 +7,9 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
 
 #include "ota_updater.h"
 #include "sd_logger.h"
@@ -41,344 +44,386 @@ String urlEncode(const String& s) {
     return out;
 }
 
-// Clean, beginner-friendly 4-tab Dashboard served straight from Flash (PROGMEM).
+float quickDistNm(double lat1, double lon1, double lat2, double lon2) {
+    constexpr double D2R = 0.017453292519943295;
+    double dLat = (lat2 - lat1) * D2R;
+    double dLon = (lon2 - lon1) * D2R;
+    double a = sin(dLat * 0.5) * sin(dLat * 0.5) +
+               cos(lat1 * D2R) * cos(lat2 * D2R) * sin(dLon * 0.5) * sin(dLon * 0.5);
+    return static_cast<float>(EARTH_RADIUS_NM * 2.0 * atan2(sqrt(a), sqrt(max(0.0, 1.0 - a))));
+}
+
+// Clean 4-tab Dashboard + Live HTML5 Canvas Radar served straight from PROGMEM!
 const char INDEX_HTML[] PROGMEM = R"rawliteral(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CYD-FlightRadar Setup</title>
+<title>CYD-FlightRadar Dashboard</title>
 <style>
 :root{color-scheme:dark;--bg:#061009;--card:#0c1b11;--bd:#1d4b2c;--ac:#39ff74;--tx:#e8f5ec;--mu:#8da996;--wn:#ffb347;--er:#ff6363}
 *{box-sizing:border-box}
 body{margin:0;padding:14px 12px 68px;font:14px/1.45 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--tx)}
-main{max-width:860px;margin:0 auto}
-.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
-h1{margin:0;font-size:1.35rem;color:#fff}
+main{max-width:920px;margin:0 auto}
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+h1{margin:0;font-size:1.35rem;color:#fff}h2{margin:0 0 6px;font-size:1rem;color:var(--ac)}
 .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:.74rem;background:#153620;color:var(--ac);vertical-align:middle}
-.status{font-size:.82rem;color:var(--mu);margin-bottom:12px}
-.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:12px}
+.status{font-size:.81rem;color:var(--mu);margin-bottom:10px}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:10px}
 .tab{background:#0e1f14;color:var(--mu);border:1px solid var(--bd);padding:8px 13px;border-radius:8px;cursor:pointer;font-weight:600;white-space:nowrap}
 .tab.active{background:#166534;color:#fff;border-color:var(--ac)}
 .pane{display:none}.pane.active{display:block}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px}
-h2{margin:0 0 6px;font-size:1rem;color:var(--ac)}
 .hint{margin:0 0 10px;font-size:.82rem;color:var(--mu)}
-label{display:block;font-size:.82rem;color:var(--mu);margin:9px 0 3px}
-input[type=text],input[type=number],select{width:100%;padding:8px 10px;background:#07120b;border:1px solid var(--bd);border-radius:7px;color:#fff;font-size:.92rem}
+label{display:block;font-size:.81rem;color:var(--mu);margin:8px 0 3px}
+input[type=text],input[type=password],input[type=number],select{width:100%;padding:8px 10px;background:#07120b;border:1px solid var(--bd);border-radius:7px;color:#fff;font-size:.9rem}
 input[type=range]{width:100%}
 .searchbar{display:flex;gap:6px}.searchbar input{flex:1}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
-.chk{display:flex;align-items:center;gap:8px;margin:7px 0;color:var(--tx);font-size:.9rem;cursor:pointer}
+.radarWrap{display:grid;grid-template-columns:minmax(260px,330px) 1fr;gap:14px;align-items:start}
+@media(max-width:680px){.radarWrap{grid-template-columns:1fr}}
+canvas{width:100%;max-width:330px;aspect-ratio:1/1;background:#000;border:1px solid var(--bd);border-radius:12px;display:block;margin:0 auto;cursor:crosshair}
+.chk{display:flex;align-items:center;gap:8px;margin:6px 0;color:var(--tx);font-size:.89rem;cursor:pointer}
 .chk input{width:16px;height:16px;accent-color:var(--ac)}
-.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-button,.btn{background:#166534;color:#fff;border:1px solid var(--bd);padding:8px 13px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.88rem;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
-button.sec{background:#18291f}button.warn{background:#7c4a03;border-color:#b45309}button:hover{filter:brightness(1.12)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+button,.btn{background:#166534;color:#fff;border:1px solid var(--bd);padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.86rem;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+button.sec{background:#18291f}button.warn{background:#7c4a03;border-color:#b45309}button.del{background:#5f1a1a}button:hover{filter:brightness(1.12)}
 .swatches{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.sw{padding:6px 10px;border-radius:7px;border:1px solid var(--bd);background:#08140c;color:#fff;cursor:pointer;font-size:.82rem}
+.sw{padding:6px 10px;border-radius:7px;border:1px solid var(--bd);background:#08140c;color:#fff;cursor:pointer;font-size:.8rem}
 .sw.sel{border-color:#fff;box-shadow:0 0 0 2px var(--ac)}
 .savebar{position:fixed;left:0;right:0;bottom:0;background:rgba(8,20,12,.96);border-top:1px solid var(--bd);padding:10px 14px;display:flex;justify-content:center;gap:10px;z-index:20}
-.savebar button{min-width:150px;justify-content:center}
-table{width:100%;border-collapse:collapse;font-size:.82rem}th,td{padding:5px 6px;border-bottom:1px solid #163320;text-align:left}
-#geoRes,#aptRes{margin-top:6px;font-size:.82rem;color:var(--ac)}
+.savebar button{min-width:160px;justify-content:center}
+table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;border-bottom:1px solid #163320;text-align:left}
+#geoRes,#aptRes,#wifiRes{margin-top:6px;font-size:.82rem;color:var(--ac)}
 #msg{position:fixed;top:14px;right:14px;background:#166534;color:#fff;padding:10px 14px;border-radius:8px;display:none;box-shadow:0 8px 24px rgba(0,0,0,.5);z-index:30}
 .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
 .chip{background:#132a1b;border:1px solid var(--bd);color:var(--tx);padding:3px 8px;border-radius:99px;font-size:.76rem;cursor:pointer}
+.detailBox{background:#08140c;border:1px solid #183d25;border-radius:10px;padding:10px;font-size:.85rem}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-top:6px}.kv b{color:#fff}
+.wifiRow{display:flex;justify-content:space-between;align-items:center;padding:6px 8px;border-bottom:1px solid #163320;gap:6px}
 </style>
 </head>
 <body>
 <main>
   <div class="top">
     <h1>CYD-FlightRadar <span id="ver" class="pill">v--</span></h1>
-    <button class="sec" onclick="act('refresh')">Refresh Flights</button>
+    <button class="sec" onclick="act('refresh')">Refresh</button>
   </div>
-  <div class="status" id="stat">Connecting to radar...</div>
+  <div class="status" id="stat">Connecting...</div>
 
   <div class="tabs">
-    <button class="tab active" onclick="showTab('quick',this)">1. Quick Start</button>
-    <button class="tab" onclick="showTab('display',this)">2. Display &amp; Map</button>
-    <button class="tab" onclick="showTab('alerts',this)">3. Alerts &amp; Audio</button>
-    <button class="tab" onclick="showTab('system',this)">4. System &amp; Tools</button>
+    <button class="tab active" onclick="showTab('quick',this)">1. Live &amp; Start</button>
+    <button class="tab" onclick="showTab('display',this)">2. Display &amp; Labels</button>
+    <button class="tab" onclick="showTab('alerts',this)">3. Alerts &amp; Quiet</button>
+    <button class="tab" onclick="showTab('system',this)">4. Wi-Fi &amp; System</button>
   </div>
 
-  <!-- TAB 1: QUICK START -->
+  <!-- TAB 1: LIVE RADAR CANVAS + ADDRESS QUICK START -->
   <section id="pane-quick" class="pane active">
     <div class="card">
-      <h2>Set Your Home Location by Address</h2>
-      <p class="hint">Type any city, street address, ZIP code, or airport — we'll look up the exact latitude and longitude automatically.</p>
+      <h2>Live Radar View (<span id="acCnt">0</span> aircraft)</h2>
+      <div class="radarWrap">
+        <canvas id="radarCanvas" width="320" height="320"></canvas>
+        <div>
+          <div class="detailBox" id="selCard">
+            <b style="color:var(--ac)">Click any aircraft on the radar</b>
+            <p class="hint" style="margin:6px 0 0">Inspect callsign, tail registration, ICAO hex, category, squawk, altitude, speed, heading, vertical speed, distance, bearing &amp; exact position.</p>
+          </div>
+          <div style="overflow-x:auto;max-height:190px;margin-top:10px">
+            <table><thead><tr><th>Flight</th><th>Type</th><th>Dist</th><th>Alt</th><th>Spd</th><th>Tags</th></tr></thead>
+            <tbody id="acBody"><tr><td colspan="6" style="color:var(--mu)">Waiting...</td></tr></tbody></table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Set Home Location by Address</h2>
       <div class="searchbar">
-        <input id="geoQ" type="text" placeholder="e.g. Chicago, IL or London Heathrow or 90210">
-        <button onclick="findAddr('geoQ','homeLat','homeLon','geoRes')">Find Coords</button>
+        <input id="geoQ" type="text" placeholder="City, street address, ZIP, or airport">
+        <button onclick="findAddr()">Find Coords</button>
       </div>
       <div id="geoRes"></div>
       <div class="grid2">
         <div><label>Home Latitude</label><input id="homeLat" type="number" step="0.0001"></div>
         <div><label>Home Longitude</label><input id="homeLon" type="number" step="0.0001"></div>
+        <div><label>Radar Range (nm, 5-250)</label><input id="radiusNm" type="number" min="5" max="250"></div>
+        <div><label>Units</label><select id="units"><option value="0">nm / kt</option><option value="1">km / km/h</option></select></div>
       </div>
-    </div>
-
-    <div class="card">
-      <h2>Radar Basics</h2>
-      <div class="grid2">
-        <div><label>Radar Range (nautical miles, 5-250)</label><input id="radiusNm" type="number" min="5" max="250"></div>
-        <div><label>Units</label><select id="units"><option value="0">Nautical miles / knots (nm, kt)</option><option value="1">Kilometers / km/h</option></select></div>
-        <div><label>Language on Screen</label><select id="language"><option value="0">English</option><option value="1">Espanol</option><option value="2">Francais</option><option value="3">Deutsch</option></select></div>
-        <div><label>Refresh Every (seconds, 5-600)</label><input id="pollIntervalSec" type="number" min="5" max="600"></div>
-      </div>
-      <label>Radar Color Theme</label>
-      <div class="swatches" id="themeSwatches">
-        <button type="button" class="sw" data-t="0" onclick="pickTheme(0)">&#9679; Classic Green</button>
-        <button type="button" class="sw" data-t="1" onclick="pickTheme(1)" style="color:#ffb347">&#9679; Amber CRT</button>
-        <button type="button" class="sw" data-t="2" onclick="pickTheme(2)" style="color:#38bdf8">&#9679; Cyan Tactical</button>
-        <button type="button" class="sw" data-t="3" onclick="pickTheme(3)" style="color:#94a3b8">&#9679; Stealth Slate</button>
-        <button type="button" class="sw" data-t="4" onclick="pickTheme(4)" style="color:#f87171">&#9679; Night Red (NVG)</button>
-      </div>
-      <input id="theme" type="hidden">
-      <label class="chk" style="margin-top:10px"><input id="demoMode" type="checkbox">Demo Mode (show simulated aircraft for testing without Wi-Fi/location)</label>
-    </div>
-
-    <div class="card">
-      <h2>Live Aircraft (<span id="acCnt">0</span>)</h2>
-      <div style="overflow-x:auto">
-        <table><thead><tr><th>Callsign</th><th>Type</th><th>Dist</th><th>Alt</th><th>Spd</th><th>Hdg</th><th>Tags</th></tr></thead>
-        <tbody id="acBody"><tr><td colspan="7" style="color:var(--mu)">Waiting for data...</td></tr></tbody></table>
-      </div>
+      <label class="chk"><input id="demoMode" type="checkbox">Demo Mode (simulated flights for testing)</label>
     </div>
   </section>
 
-  <!-- TAB 2: DISPLAY & MAP -->
+  <!-- TAB 2: DISPLAY, LABELS & AIRPORTS -->
   <section id="pane-display" class="pane">
     <div class="card">
-      <h2>Screen &amp; Performance</h2>
+      <h2>Themes, Labels &amp; Sidebar Details</h2>
+      <label>Radar Color Theme</label>
+      <div class="swatches" id="themeSwatches">
+        <button type="button" class="sw" data-t="0" onclick="pickTheme(0)">&#9679; Green</button>
+        <button type="button" class="sw" data-t="1" onclick="pickTheme(1)" style="color:#ffb347">&#9679; Amber</button>
+        <button type="button" class="sw" data-t="2" onclick="pickTheme(2)" style="color:#38bdf8">&#9679; Cyan</button>
+        <button type="button" class="sw" data-t="3" onclick="pickTheme(3)" style="color:#94a3b8">&#9679; Stealth</button>
+        <button type="button" class="sw" data-t="4" onclick="pickTheme(4)" style="color:#f87171">&#9679; Night Red</button>
+      </div>
+      <input id="theme" type="hidden">
       <div class="grid2">
-        <div><label>Screen Orientation</label><select id="rotation"><option value="1">Landscape (USB port on right)</option><option value="3">Landscape flipped (USB on left)</option></select></div>
-        <div><label>Frame Rate Cap (lower = cooler)</label><select id="fpsCap"><option value="15">15 FPS (eco / coolest)</option><option value="24">24 FPS (balanced)</option><option value="30">30 FPS (smoothest)</option></select></div>
+        <div><label>Language</label><select id="language"><option value="0">English</option><option value="1">Espanol</option><option value="2">Francais</option><option value="3">Deutsch</option></select></div>
+        <div><label>On-Screen Aircraft Label Format</label><select id="labelFormat">
+          <option value="0">Callsign (DAL123)</option>
+          <option value="1">Callsign + Alt (DAL123 34k)</option>
+          <option value="2">Alt + Speed (34k 450)</option>
+          <option value="3">Callsign + Speed (DAL123 450)</option>
+          <option value="4">Type + Alt (B738 34k)</option>
+          <option value="5">Callsign + Alt + Spd</option>
+        </select></div>
+        <div><label>Screen Orientation</label><select id="rotation"><option value="1">Landscape (USB right)</option><option value="3">Flipped (USB left)</option></select></div>
+        <div><label>FPS Cap (lower = cooler)</label><select id="fpsCap"><option value="15">15 FPS (eco)</option><option value="24">24 FPS</option><option value="30">30 FPS (smooth)</option></select></div>
       </div>
-      <label>Screen Brightness: <b id="brVal">220</b> / 255</label>
-      <input id="brightness" type="range" min="45" max="255" oninput="brVal.textContent=this.value">
-      <label class="chk"><input id="invertColors" type="checkbox">Invert display colors (toggle if screen looks white or negative — ST7789 / 2USB)</label>
-      <label class="chk"><input id="autoBrightness" type="checkbox">Auto-brightness using onboard light sensor (GPIO 34 LDR)</label>
-      <label class="chk"><input id="showTrails" type="checkbox">Show fading aircraft breadcrumb trails</label>
-      <label class="chk"><input id="smoothMotion" type="checkbox">Smooth glide motion between API refreshes</label>
-      <label class="chk"><input id="headingUp" type="checkbox">Heading-up mode (rotate radar so locked flight points straight UP)</label>
-      <label class="chk"><input id="routeLookup" type="checkbox">Look up route, airline &amp; model when locking a flight (adsbdb.com)</label>
+      <label style="margin-top:10px">Sidebar Detail Fields (Page 1 when locked — tap card on CYD for Page 2!)</label>
+      <div class="grid2">
+        <label class="chk"><input id="dRoute" type="checkbox">Route / Airline / Model</label>
+        <label class="chk"><input id="dDist" type="checkbox">Distance &amp; Bearing</label>
+        <label class="chk"><input id="dAlt" type="checkbox">Altitude &amp; Climb Arrow</label>
+        <label class="chk"><input id="dSpd" type="checkbox">Ground Speed</label>
+        <label class="chk"><input id="dHdg" type="checkbox">Heading &amp; Vertical Speed</label>
+        <label class="chk"><input id="dSqk" type="checkbox">Squawk Code</label>
+      </div>
+      <label>Brightness: <b id="brVal">220</b>/255</label><input id="brightness" type="range" min="45" max="255" oninput="brVal.textContent=this.value">
+      <div class="grid2">
+        <label class="chk"><input id="invertColors" type="checkbox">Invert colors (ST7789/2USB)</label>
+        <label class="chk"><input id="autoBrightness" type="checkbox">Auto-brightness (LDR GPIO 34)</label>
+        <label class="chk"><input id="showTrails" type="checkbox">Breadcrumb trails</label>
+        <label class="chk"><input id="smoothMotion" type="checkbox">Smooth glide motion</label>
+        <label class="chk"><input id="headingUp" type="checkbox">Heading-up mode</label>
+        <label class="chk"><input id="routeLookup" type="checkbox">Route/model lookup (adsbdb.com)</label>
+      </div>
     </div>
 
     <div class="card">
-      <h2>Altitude &amp; Traffic Filters</h2>
-      <label>Quick Filter Preset</label>
-      <select id="altFilter"><option value="0">All aircraft</option><option value="1">Airborne only (hide parked ground traffic)</option><option value="2">Low altitude (&lt;10,000 ft)</option><option value="3">High altitude (28,000+ ft)</option><option value="4">Military only</option><option value="5">Watchlist matches only</option></select>
-      <label>Minimum Altitude: <b id="minVal">0 ft</b></label>
-      <input id="minAltFt" type="range" min="0" max="45000" step="1000" oninput="minVal.textContent=this.value+' ft'">
-      <label>Maximum Altitude: <b id="maxVal">50000 ft</b></label>
-      <input id="maxAltFt" type="range" min="0" max="50000" step="1000" oninput="maxVal.textContent=this.value+' ft'">
+      <h2>Auto-Sleep &amp; Altitude Filters</h2>
+      <div class="grid2">
+        <div><label>Screen Auto-Sleep Timeout (min, 0 = never)</label><input id="sleepTimeoutMin" type="number" min="0" max="240"></div>
+        <div><label>Quick Filter</label><select id="altFilter"><option value="0">All</option><option value="1">Airborne only</option><option value="2">Low (&lt;10k)</option><option value="3">High (28k+)</option><option value="4">Military</option><option value="5">Watchlist</option></select></div>
+      </div>
+      <label class="chk"><input id="sleepOnlyQuiet" type="checkbox">Auto-sleep screen only during Quiet Hours (tap anywhere to wake)</label>
+      <label>Min Altitude: <b id="minVal">0 ft</b></label><input id="minAltFt" type="range" min="0" max="45000" step="1000" oninput="minVal.textContent=this.value+' ft'">
+      <label>Max Altitude: <b id="maxVal">50000 ft</b></label><input id="maxAltFt" type="range" min="0" max="50000" step="1000" oninput="maxVal.textContent=this.value+' ft'">
     </div>
 
     <div class="card">
-      <h2>Custom Airport Markers (up to 3)</h2>
-      <p class="hint">Plot nearby airports as tiny + markers. Search an airport below to auto-add, or enter manually as <code>CODE:lat,lon;...</code></p>
-      <div class="searchbar">
-        <input id="aptQ" type="text" placeholder="Search airport, e.g. LAX Airport or JFK">
-        <button class="sec" onclick="addAirport()">Add Airport</button>
-      </div>
+      <h2>Nearest Airport Markers (max 3)</h2>
+      <div class="row" style="margin:0 0 8px"><button onclick="findNearestAirports()">Auto-Find 3 Nearest Airports</button></div>
       <div id="aptRes"></div>
-      <label>Airport Markers List</label>
+      <label>Airport Markers (<code>CODE:lat,lon;...</code>)</label>
       <input id="airportsStr" type="text" placeholder="EGLL:51.4700,-0.4543;EGKK:51.1537,-0.1821">
     </div>
   </section>
 
-  <!-- TAB 3: ALERTS & AUDIO -->
+  <!-- TAB 3: ALERTS & QUIET HOURS -->
   <section id="pane-alerts" class="pane">
     <div class="card">
-      <h2>Audio Speaker &amp; LED Alerts</h2>
-      <p class="hint">Audio uses the CYD speaker header (GPIO 26). Disabled by default until you turn it on.</p>
-      <div class="row" style="margin:0 0 10px">
+      <h2>Speaker Audio &amp; LED Alerts (GPIO 26)</h2>
+      <div class="row" style="margin:0 0 8px">
         <button class="sec" onclick="act('mute')" id="muteBtn">Mute / Unmute</button>
         <button class="sec" onclick="act('beep')">Test Speaker Beep</button>
       </div>
-      <label>Proximity Alert Radius (nm, 0 = disabled)</label>
-      <input id="proxAlertNm" type="number" min="0" max="100">
-      <label class="chk"><input id="ledAlerts" type="checkbox">Blink onboard RGB LED on emergency / proximity</label>
-      <label class="chk"><input id="audioEnabled" type="checkbox">Enable speaker audio alerts</label>
-      <label class="chk"><input id="aE" type="checkbox">Emergency squawks (7500 / 7600 / 7700)</label>
-      <label class="chk"><input id="aP" type="checkbox">Proximity radius breach (airborne)</label>
-      <label class="chk"><input id="aM" type="checkbox">Military aircraft (dbFlags)</label>
-      <label class="chk"><input id="aG" type="checkbox">Government / interesting aircraft (dbFlags)</label>
-      <label class="chk"><input id="aH" type="checkbox">Helicopters / rotorcraft</label>
-      <label class="chk"><input id="aW" type="checkbox">Custom Watchlist matches (below)</label>
-    </div>
-
-    <div class="card">
-      <h2>Custom Watchlist</h2>
-      <p class="hint">Comma-separated list matching <b>callsign/airline prefix</b>, <b>tail number</b>, <b>aircraft type</b>, or <b>ICAO hex</b>. Click a chip to add an example.</p>
-      <input id="watchlist" type="text" placeholder="e.g. DAL,UAL,B744,A388,C17,N123AB">
+      <label>Proximity Alert Radius (nm, 0 = off)</label><input id="proxAlertNm" type="number" min="0" max="100">
+      <div class="grid2">
+        <label class="chk"><input id="ledAlerts" type="checkbox">RGB LED alerts</label>
+        <label class="chk"><input id="audioEnabled" type="checkbox">Enable speaker alerts</label>
+        <label class="chk"><input id="aE" type="checkbox">Emergency (7500/7600/7700)</label>
+        <label class="chk"><input id="aP" type="checkbox">Proximity breach</label>
+        <label class="chk"><input id="aM" type="checkbox">Military (dbFlags)</label>
+        <label class="chk"><input id="aG" type="checkbox">Government / interesting</label>
+        <label class="chk"><input id="aH" type="checkbox">Helicopters</label>
+        <label class="chk"><input id="aW" type="checkbox">Watchlist matches</label>
+      </div>
+      <label style="margin-top:10px">Custom Watchlist (callsign/airline/tail/type/hex)</label>
+      <input id="watchlist" type="text" placeholder="DAL,UAL,B744,A388,C17,N123AB">
       <div class="chips">
-        <span class="chip" onclick="addWatch('A388')">+ A388 (Superjumbo)</span>
-        <span class="chip" onclick="addWatch('B744')">+ B744 (747)</span>
-        <span class="chip" onclick="addWatch('C17')">+ C17 (Cargo Mil)</span>
-        <span class="chip" onclick="addWatch('RCH')">+ RCH (USAF Reach)</span>
-        <span class="chip" onclick="addWatch('DAL')">+ DAL (Delta)</span>
-        <span class="chip" onclick="addWatch('UAL')">+ UAL (United)</span>
+        <span class="chip" onclick="addWatch('A388')">+ A388</span><span class="chip" onclick="addWatch('B744')">+ B744</span>
+        <span class="chip" onclick="addWatch('C17')">+ C17</span><span class="chip" onclick="addWatch('RCH')">+ RCH</span>
+        <span class="chip" onclick="addWatch('DAL')">+ DAL</span><span class="chip" onclick="addWatch('UAL')">+ UAL</span>
       </div>
     </div>
 
     <div class="card">
-      <h2>Quiet Hours (Auto-Mute &amp; Night Mode)</h2>
-      <p class="hint">Uses NTP internet time to automatically quiet alerts, dim the screen, and switch to Night Red mode overnight.</p>
+      <h2>Quiet Hours (NTP)</h2>
       <label class="chk"><input id="quietEnabled" type="checkbox">Enable Quiet Hours</label>
       <div class="grid2">
-        <div><label>UTC Timezone Offset (-12 to +14)</label><input id="tzOffsetHours" type="number" min="-12" max="14"></div>
-        <div><label>Start Hour (0-23, e.g. 22)</label><input id="quietStartHr" type="number" min="0" max="23"></div>
-        <div><label>End Hour (0-23, e.g. 7)</label><input id="quietEndHr" type="number" min="0" max="23"></div>
+        <div><label>UTC Offset (-12..14)</label><input id="tzOffsetHours" type="number" min="-12" max="14"></div>
+        <div><label>Start Hour (0-23)</label><input id="quietStartHr" type="number" min="0" max="23"></div>
+        <div><label>End Hour (0-23)</label><input id="quietEndHr" type="number" min="0" max="23"></div>
       </div>
-      <label class="chk"><input id="quietMuteAudio" type="checkbox">Mute speaker during quiet hours</label>
-      <label class="chk"><input id="quietAutoDim" type="checkbox">Dim screen to minimum brightness</label>
-      <label class="chk"><input id="quietNightTheme" type="checkbox">Auto-switch to Night Red (NVG) theme</label>
+      <label class="chk"><input id="quietMuteAudio" type="checkbox">Mute audio in quiet hours</label>
+      <label class="chk"><input id="quietAutoDim" type="checkbox">Dim screen in quiet hours</label>
+      <label class="chk"><input id="quietNightTheme" type="checkbox">Auto-switch to Night Red theme</label>
     </div>
   </section>
 
-  <!-- TAB 4: SYSTEM & TOOLS -->
+  <!-- TAB 4: WI-FI MANAGER, SD, BACKUP & OTA -->
   <section id="pane-system" class="pane">
     <div class="card">
-      <h2>ADS-B Data Source</h2>
-      <label>Data Feed</label>
-      <select id="sourceMode">
-        <option value="0">adsb.fi v2 (default, free, automatic v3 fallback)</option>
-        <option value="1">adsb.lol v2 (free, 500 req/day anonymous limit)</option>
-        <option value="2">Custom JSON URL (dump1090 / tar1090 / readsb)</option>
-      </select>
-      <label>Custom aircraft.json URL (only if using Custom mode)</label>
-      <input id="customUrl" type="text" placeholder="http://tar1090.local:8080/data/aircraft.json">
+      <h2>Saved Wi-Fi Networks (switch without AP mode!)</h2>
+      <p class="hint">Store up to 3 networks (home, office, hotspot). Passwords are never exported in JSON.</p>
+      <div id="savedWifiList"></div>
+      <div class="grid2" style="margin-top:8px">
+        <div><label>Network Name (SSID)</label><input id="wifiSsid" type="text" placeholder="Scan or type SSID"></div>
+        <div><label>Password</label><input id="wifiPass" type="password" placeholder="Leave blank if open"></div>
+      </div>
+      <div class="row">
+        <button onclick="saveWifi(false)">Save Network</button>
+        <button class="sec" onclick="saveWifi(true)">Save &amp; Connect Now</button>
+        <button class="sec" onclick="scanWifi()">Scan Nearby</button>
+      </div>
+      <div id="wifiRes"></div>
     </div>
 
     <div class="card">
-      <h2>Wi-Fi, Touch &amp; Backup</h2>
+      <h2>Data Source</h2>
+      <div class="grid2">
+        <div><label>Feed</label><select id="sourceMode"><option value="0">adsb.fi v2 (default, v3 fallback)</option><option value="1">adsb.lol v2 (500/day anon)</option><option value="2">Custom JSON URL</option></select></div>
+        <div><label>Refresh Interval (sec)</label><input id="pollIntervalSec" type="number" min="5" max="600"></div>
+      </div>
+      <label>Custom aircraft.json URL</label><input id="customUrl" type="text" placeholder="http://tar1090.local:8080/data/aircraft.json">
+    </div>
+
+    <div class="card">
+      <h2>Tools, Backup, microSD &amp; OTA</h2>
       <div class="row">
-        <button class="sec" onclick="act('portal')">Open Wi-Fi AP Portal</button>
-        <button class="sec" onclick="act('calibrate')">Touch Calibration Wizard</button>
+        <button class="sec" onclick="act('calibrate')">Touch Calibrate</button>
+        <button class="sec" onclick="act('portal')">AP Wi-Fi Portal</button>
         <button class="sec" onclick="dlConfig()">Export config.json</button>
         <button class="sec" onclick="document.getElementById('impFile').click()">Import config.json</button>
         <input id="impFile" type="file" accept=".json" hidden onchange="impConfig(this)">
-        <button class="sec" onclick="act('reboot')">Reboot CYD</button>
+        <button class="warn" onclick="act('ota')">Check GitHub OTA</button>
+        <button class="sec" onclick="act('reboot')">Reboot</button>
       </div>
-      <label class="chk" style="margin-top:10px"><input id="invertTouchX" type="checkbox">Invert touch X axis (only if touches are mirrored horizontally)</label>
-      <label class="chk"><input id="invertTouchY" type="checkbox">Invert touch Y axis (only if touches are mirrored vertically)</label>
-    </div>
-
-    <div class="card">
-      <h2>microSD Flight Logger</h2>
-      <label class="chk"><input id="sdLogEnabled" type="checkbox">Log watched, military, gov &amp; emergency flyovers to microSD (daily CSV)</label>
-      <div class="row"><button class="sec" onclick="loadLogs()">List CSV Logs</button></div>
-      <div id="logs" style="margin-top:8px;color:var(--mu)">Click "List CSV Logs" to view files on the SD card.</div>
-    </div>
-
-    <div class="card">
-      <h2>Firmware Updates (OTA)</h2>
-      <p class="hint">Update wirelessly without a USB cable — either pull the latest matching release from GitHub or upload a local <code>firmware.bin</code>.</p>
-      <div class="row" style="margin-bottom:10px"><button class="warn" onclick="act('ota')">Check &amp; Install GitHub OTA</button></div>
-      <form method="POST" action="/api/ota-upload" enctype="multipart/form-data" class="row">
+      <div class="grid2" style="margin-top:8px">
+        <label class="chk"><input id="invertTouchX" type="checkbox">Invert touch X axis</label>
+        <label class="chk"><input id="invertTouchY" type="checkbox">Invert touch Y axis</label>
+        <label class="chk"><input id="sdLogEnabled" type="checkbox">microSD CSV Logging</label>
+      </div>
+      <div class="row"><button class="sec" onclick="loadLogs()">List SD Logs</button></div>
+      <div id="logs" style="margin-top:6px;color:var(--mu)"></div>
+      <form method="POST" action="/api/ota-upload" enctype="multipart/form-data" class="row" style="margin-top:10px">
         <input type="file" name="firmware" accept=".bin" required>
         <button type="submit" class="sec">Upload firmware.bin</button>
       </form>
     </div>
   </section>
 </main>
-
-<div class="savebar">
-  <button onclick="saveCfg()">Save All Settings</button>
-</div>
+<div class="savebar"><button onclick="saveCfg()">Save All Settings</button></div>
 <div id="msg"></div>
 
 <script>
 const $=id=>document.getElementById(id);
-const numFields=['homeLat','homeLon','radiusNm','pollIntervalSec','proxAlertNm','sourceMode','language','theme','units','rotation','fpsCap','brightness','altFilter','minAltFt','maxAltFt','tzOffsetHours','quietStartHr','quietEndHr'];
-const txtFields=['customUrl','airportsStr','watchlist'];
-const chkFields=['invertColors','autoBrightness','showTrails','smoothMotion','headingUp','routeLookup','demoMode','ledAlerts','audioEnabled','quietEnabled','quietMuteAudio','quietAutoDim','quietNightTheme','sdLogEnabled','invertTouchX','invertTouchY'];
-function toast(t,ok=true){const m=$('msg');m.textContent=t;m.style.background=ok?'#166534':'#991b1b';m.style.display='block';setTimeout(()=>m.style.display='none',2600);}
-function showTab(name,btn){document.querySelectorAll('.pane').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));$('pane-'+name).classList.add('active');btn.classList.add('active');}
+const numF=['homeLat','homeLon','radiusNm','pollIntervalSec','proxAlertNm','sourceMode','language','theme','units','rotation','fpsCap','labelFormat','brightness','altFilter','minAltFt','maxAltFt','tzOffsetHours','quietStartHr','quietEndHr','sleepTimeoutMin'];
+const txtF=['customUrl','airportsStr','watchlist'];
+const chkF=['invertColors','autoBrightness','showTrails','smoothMotion','headingUp','routeLookup','demoMode','ledAlerts','audioEnabled','quietEnabled','quietMuteAudio','quietAutoDim','quietNightTheme','sleepOnlyQuiet','sdLogEnabled','invertTouchX','invertTouchY'];
+let lastStatus={aircraft:[],radiusNm:25,theme:0,units:0,labelFormat:0},selHex='',sweep=0;
+const themePal={0:['#093818','#1b8a3e','#39ff74'],1:['#3a2204','#a15c07','#ffb347'],2:['#082f49','#0284c7','#38bdf8'],3:['#1e293b','#475569','#94a3b8'],4:['#300707','#801515','#ef4444']};
+function toast(t,ok=true){const m=$('msg');m.textContent=t;m.style.background=ok?'#166534':'#991b1b';m.style.display='block';setTimeout(()=>m.style.display='none',2500);}
+function showTab(n,b){document.querySelectorAll('.pane').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));$('pane-'+n).classList.add('active');b.classList.add('active');if(n==='system')loadWifi();}
 function pickTheme(t){$('theme').value=t;document.querySelectorAll('.sw').forEach(b=>b.classList.toggle('sel',Number(b.dataset.t)===Number(t)));}
-function addWatch(tok){const cur=$('watchlist').value.trim();const parts=cur?cur.split(',').map(s=>s.trim().toUpperCase()):[];if(!parts.includes(tok))parts.push(tok);$('watchlist').value=parts.join(',');toast('Added '+tok+' (remember to Save)');}
-async function geocode(q){
-  // Try device-side proxy first (works reliably on local HTTP without browser CORS limits)
-  try{
-    const r=await fetch('/api/geocode?q='+encodeURIComponent(q));
-    if(r.ok){const d=await r.json();if(d.ok)return d;}
-  }catch(e){}
-  const r2=await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent(q));
-  if(!r2.ok)return {ok:false};
-  const arr=await r2.json();
-  if(!arr.length)return {ok:false};
-  return {ok:true,lat:Number(arr[0].lat),lon:Number(arr[0].lon),name:arr[0].display_name};
+function addWatch(tok){const c=$('watchlist').value.trim();const p=c?c.split(',').map(s=>s.trim().toUpperCase()):[];if(!p.includes(tok))p.push(tok);$('watchlist').value=p.join(',');toast('Added '+tok);}
+async function findAddr(){
+  const q=$('geoQ').value.trim();if(!q)return;$('geoRes').textContent='Searching...';
+  const r=await fetch('/api/geocode?q='+encodeURIComponent(q));const d=await r.json();
+  if(!d.ok){$('geoRes').textContent='Not found.';return;}
+  $('homeLat').value=d.lat.toFixed(4);$('homeLon').value=d.lon.toFixed(4);
+  $('geoRes').textContent='Found: '+d.name+' ('+d.lat.toFixed(4)+', '+d.lon.toFixed(4)+')';
 }
-async function findAddr(inId,latId,lonId,resId){
-  const q=$(inId).value.trim();if(!q){toast('Enter an address or city',false);return;}
-  $(resId).textContent='Searching...';
-  const d=await geocode(q);
-  if(!d.ok){$(resId).textContent='Not found. Try a city name, ZIP, or airport code.';return;}
-  $(latId).value=d.lat.toFixed(4);$(lonId).value=d.lon.toFixed(4);
-  $(resId).textContent='Found: '+(d.name||q)+' ('+d.lat.toFixed(4)+', '+d.lon.toFixed(4)+') — click Save All Settings!';
-}
-async function addAirport(){
-  const q=$('aptQ').value.trim();if(!q)return;
-  $('aptRes').textContent='Searching...';
-  const d=await geocode(q);
-  if(!d.ok){$('aptRes').textContent='Airport not found.';return;}
-  const code=q.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,4)||'APT';
-  const cur=$('airportsStr').value.trim();
-  const entry=code+':'+d.lat.toFixed(4)+','+d.lon.toFixed(4);
-  $('airportsStr').value=cur?(cur+';'+entry):entry;
-  $('aptRes').textContent='Added '+entry+' — click Save All Settings!';
+async function findNearestAirports(){
+  $('aptRes').textContent='Searching nearby airports...';
+  const r=await fetch('/api/airports/nearest');const d=await r.json();
+  if(!d.ok||!d.airports.length){$('aptRes').textContent='No airports found nearby (check Home Lat/Lon & Save first).';return;}
+  $('airportsStr').value=d.airports.map(a=>a.code+':'+a.lat.toFixed(4)+','+a.lon.toFixed(4)).join(';');
+  $('aptRes').textContent='Found: '+d.airports.map(a=>a.code+' ('+a.dist.toFixed(1)+'nm)').join(', ')+' — click Save!';
 }
 async function loadCfg(){
   const c=await (await fetch('/api/config')).json();
-  numFields.forEach(k=>{if($(k))$(k).value=c[k]??0});
-  txtFields.forEach(k=>{if($(k))$(k).value=c[k]??''});
-  chkFields.forEach(k=>{if($(k))$(k).checked=!!c[k]});
-  pickTheme(c.theme||0);
-  $('brVal').textContent=c.brightness;$('minVal').textContent=c.minAltFt+' ft';$('maxVal').textContent=c.maxAltFt+' ft';
+  numF.forEach(k=>{if($(k))$(k).value=c[k]??0});txtF.forEach(k=>{if($(k))$(k).value=c[k]??''});chkF.forEach(k=>{if($(k))$(k).checked=!!c[k]});
+  pickTheme(c.theme||0);$('brVal').textContent=c.brightness;$('minVal').textContent=c.minAltFt+' ft';$('maxVal').textContent=c.maxAltFt+' ft';
   const m=c.alertMask||0;aE.checked=!!(m&1);aP.checked=!!(m&2);aM.checked=!!(m&4);aG.checked=!!(m&8);aH.checked=!!(m&16);aW.checked=!!(m&32);
+  const dm=c.detailMask??127;dRoute.checked=!!(dm&1);dDist.checked=!!(dm&2);dAlt.checked=!!(dm&4);dSpd.checked=!!(dm&8);dHdg.checked=!!(dm&16);dSqk.checked=!!(dm&32);
 }
 async function saveCfg(){
-  const o={};
-  numFields.forEach(k=>o[k]=Number($(k).value));
-  txtFields.forEach(k=>o[k]=$(k).value);
-  chkFields.forEach(k=>o[k]=$(k).checked);
+  const o={};numF.forEach(k=>o[k]=Number($(k).value));txtF.forEach(k=>o[k]=$(k).value);chkF.forEach(k=>o[k]=$(k).checked);
   o.alertMask=(aE.checked?1:0)|(aP.checked?2:0)|(aM.checked?4:0)|(aG.checked?8:0)|(aH.checked?16:0)|(aW.checked?32:0);
+  o.detailMask=(dRoute.checked?1:0)|(dDist.checked?2:0)|(dAlt.checked?4:0)|(dSpd.checked?8:0)|(dHdg.checked?16:0)|(dSqk.checked?32:0)|64;
   const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)});
   toast(r.ok?'Saved & applied live!':'Save failed',r.ok);
 }
 function dlConfig(){location.href='/api/config?download=1';}
-async function impConfig(inp){
-  if(!inp.files[0])return;
-  const txt=await inp.files[0].text();
-  const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:txt});
-  toast(r.ok?'Config imported!':'Invalid JSON',r.ok);
-  if(r.ok)loadCfg();inp.value='';
+async function impConfig(i){if(!i.files[0])return;const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:await i.files[0].text()});toast(r.ok?'Imported!':'Invalid JSON',r.ok);if(r.ok)loadCfg();i.value='';}
+async function act(a){const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})});toast(r.ok?('Sent: '+a):'Failed',r.ok);}
+async function loadWifi(){
+  const d=await (await fetch('/api/wifi')).json();
+  $('savedWifiList').innerHTML=d.networks.length?d.networks.map(n=>`<div class="wifiRow"><span><b>${n.ssid}</b> ${n.hasPass?'&#128274;':''}</span><span><button class="sec" onclick="connWifi('${n.ssid}')">Connect</button> <button class="del" onclick="delWifi('${n.ssid}')">Del</button></span></div>`).join(''):'<p class="hint">No saved networks yet.</p>';
 }
-async function act(a){
-  const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})});
-  toast(r.ok?('Sent: '+a):'Action failed',r.ok);
+async function scanWifi(){
+  $('wifiRes').textContent='Scanning...';const a=await (await fetch('/api/wifi/scan')).json();
+  $('wifiRes').innerHTML=a.map(n=>`<span class="chip" onclick="wifiSsid.value='${n.ssid.replace(/'/g,'')}'">${n.ssid} (${n.rssi}dBm)</span>`).join(' ');
 }
+async function saveWifi(conn){
+  const r=await fetch('/api/wifi/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:wifiSsid.value,pass:wifiPass.value,connect:conn})});
+  toast(r.ok?(conn?'Saved & connecting...':'Network saved!'):'Failed',r.ok);wifiPass.value='';loadWifi();
+}
+async function connWifi(s){await fetch('/api/wifi/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:s})});toast('Switching to '+s);}
+async function delWifi(s){await fetch('/api/wifi/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:s})});loadWifi();}
+async function loadLogs(){const a=await (await fetch('/api/logs')).json();$('logs').innerHTML=a.length?a.map(x=>`<a class="btn sec" style="margin:3px" href="/api/log?name=${encodeURIComponent(x.name)}">${x.name} (${x.size}B)</a>`).join(''):'No SD logs found.';}
+function altCol(a){if(a.gnd)return '#888';if(a.alt<5000)return '#ff9900';if(a.alt<15000)return '#ffee00';if(a.alt<28000)return '#00ff66';if(a.alt<38000)return '#00eeff';return '#ff55ff';}
+function fmtLbl(a,fmt){const ak=a.gnd?'GND':Math.round(a.alt/1000)+'k',s=Math.round(a.spd);if(fmt==1)return a.cs+' '+ak;if(fmt==2)return ak+' '+s;if(fmt==3)return a.cs+' '+s;if(fmt==4)return (a.t||a.cs)+' '+ak;if(fmt==5)return a.cs+' '+ak+' '+s;return a.cs;}
+function showSel(){
+  const a=(lastStatus.aircraft||[]).find(x=>x.hex===selHex);if(!a)return;
+  $('selCard').innerHTML=`<b style="color:${a.emg?'#ff4444':'#fff'};font-size:1.05rem">${a.cs}</b> <span class="pill">${a.t||'--'}</span> <span class="pill">${a.hex}</span><div class="kv"><span>Reg: <b>${a.reg||'--'}</b></span><span>Sqk: <b>${a.sqk||'--'}</b></span><span>Alt: <b>${a.gnd?'GND':a.alt+' ft'}</b></span><span>Spd: <b>${Math.round(a.spd)} kt</b></span><span>Dist: <b>${a.d.toFixed(1)} nm</b></span><span>Brg: <b>${Math.round(a.brg)}&deg;</b></span><span>Hdg: <b>${Math.round(a.hdg)}&deg;</b></span><span>VS: <b>${a.vs} fpm</b></span><span>Lat: <b>${a.lat.toFixed(3)}</b></span><span>Lon: <b>${a.lon.toFixed(3)}</b></span></div>`;
+}
+function drawRadar(){
+  const cv=$('radarCanvas'),ctx=cv.getContext('2d'),W=cv.width,C=W/2,R=C-18,pal=themePal[lastStatus.theme||0]||themePal[0];
+  ctx.fillStyle='#000';ctx.fillRect(0,0,W,W);
+  sweep=(sweep+1.8)%360;const sr=sweep*Math.PI/180;
+  ctx.beginPath();ctx.moveTo(C,C);ctx.arc(C,C,R,sr-Math.PI/2-0.55,sr-Math.PI/2);ctx.closePath();
+  ctx.fillStyle=pal[0];ctx.fill();
+  ctx.strokeStyle=pal[2];ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(C,C);ctx.lineTo(C+Math.sin(sr)*R,C-Math.cos(sr)*R);ctx.stroke();
+  ctx.strokeStyle=pal[1];ctx.lineWidth=1;
+  [0.25,0.5,0.75,1].forEach(f=>{ctx.beginPath();ctx.arc(C,C,R*f,0,Math.PI*2);ctx.stroke();});
+  ctx.beginPath();ctx.moveTo(C-R,C);ctx.lineTo(C+R,C);ctx.moveTo(C,C-R);ctx.lineTo(C,C+R);ctx.stroke();
+  ctx.fillStyle=pal[2];ctx.font='11px monospace';ctx.textAlign='center';
+  ctx.fillText('N',C,12);ctx.fillText('S',C,W-5);ctx.fillText('W',9,C+4);ctx.fillText('E',W-9,C+4);
+  const radNm=Math.max(1,lastStatus.radiusNm||25),fmt=lastStatus.labelFormat||0;
+  (lastStatus.aircraft||[]).forEach(a=>{
+    const br=a.brg*Math.PI/180,px=C+Math.sin(br)*(Math.min(a.d,radNm)/radNm)*R,py=C-Math.cos(br)*(Math.min(a.d,radNm)/radNm)*R;
+    a._px=px;a._py=py;const hr=a.hdg*Math.PI/180;ctx.save();ctx.translate(px,py);ctx.rotate(hr);
+    ctx.fillStyle=a.emg?'#ff3333':altCol(a);ctx.beginPath();ctx.moveTo(0,-6);ctx.lineTo(-4,4);ctx.lineTo(4,4);ctx.closePath();ctx.fill();ctx.restore();
+    if(a.hex===selHex){ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.strokeRect(px-9,py-9,18,18);}
+    ctx.fillStyle=a.hex===selHex?'#fff':altCol(a);ctx.textAlign='left';ctx.font='10px monospace';ctx.fillText(fmtLbl(a,fmt),px+7,py+3);
+  });
+  requestAnimationFrame(drawRadar);
+}
+$('radarCanvas').addEventListener('click',e=>{
+  const r=$('radarCanvas').getBoundingClientRect(),sx=(e.clientX-r.left)*(320/r.width),sy=(e.clientY-r.top)*(320/r.height);
+  let best=null,bd=900;(lastStatus.aircraft||[]).forEach(a=>{const d=(sx-a._px)**2+(sy-a._py)**2;if(d<bd){bd=d;best=a;}});
+  if(best){selHex=best.hex;showSel();}
+});
 async function loadStatus(){
   try{
-    const s=await (await fetch('/api/status')).json();
+    const s=await (await fetch('/api/status')).json();lastStatus=s;
     $('ver').textContent='v'+s.version+' '+s.variant;
-    $('stat').textContent=`Wi-Fi: ${s.ip} (${s.rssi} dBm)  |  ${s.fps.toFixed(1)} FPS  |  Heap ${Math.round(s.freeHeap/1024)} KB  |  SD: ${s.sdMounted?'OK':'--'}  |  ${s.muted?'MUTED':'SND'}  |  OTA: ${s.otaStatus}`;
-    $('muteBtn').textContent=s.muted?'Unmute Speaker':'Mute Speaker';
-    $('acCnt').textContent=s.aircraftCount;
-    $('acBody').innerHTML=s.aircraft.map(a=>`<tr><td><b>${a.cs}</b></td><td>${a.t}</td><td>${a.d.toFixed(1)}nm</td><td>${a.gnd?'GND':a.alt+'ft'}</td><td>${Math.round(a.spd)}kt</td><td>${Math.round(a.hdg)}&deg;</td><td>${a.f}</td></tr>`).join('')||'<tr><td colspan="7" style="color:var(--mu)">No aircraft in range</td></tr>';
+    $('stat').textContent=`Wi-Fi: ${s.ip} (${s.rssi} dBm) | ${s.fps.toFixed(1)} FPS | Heap ${Math.round(s.freeHeap/1024)} KB | SD ${s.sdMounted?'OK':'--'} | ${s.muted?'MUTED':'SND'} | OTA: ${s.otaStatus}`;
+    $('muteBtn').textContent=s.muted?'Unmute Speaker':'Mute Speaker';$('acCnt').textContent=s.aircraftCount;
+    $('acBody').innerHTML=s.aircraft.map(a=>`<tr style="cursor:pointer" onclick="selHex='${a.hex}';showSel()"><td><b>${a.cs}</b></td><td>${a.t}</td><td>${a.d.toFixed(1)}</td><td>${a.gnd?'GND':a.alt}</td><td>${Math.round(a.spd)}</td><td>${a.f}</td></tr>`).join('')||'<tr><td colspan="6" style="color:var(--mu)">No aircraft</td></tr>';
+    if(selHex)showSel();
   }catch(e){}
 }
-async function loadLogs(){
-  const arr=await (await fetch('/api/logs')).json();
-  $('logs').innerHTML=arr.length?arr.map(x=>`<a class="btn sec" style="margin:3px" href="/api/log?name=${encodeURIComponent(x.name)}">${x.name} (${x.size}B)</a>`).join(''):'No SD card logs found.';
-}
-loadCfg();loadStatus();setInterval(loadStatus,3500);
+loadCfg();loadStatus();drawRadar();setInterval(loadStatus,3500);
 </script>
 </body></html>)rawliteral";
 
 void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
                     float& currentFps, bool& quietActive, bool& tempMuted) {
     s_server.on("/", HTTP_GET, []() {
+        s_server.sendHeader("Cache-Control", "no-store");
         s_server.send_P(200, "text/html", INDEX_HTML);
     });
 
@@ -395,8 +440,7 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
             s_server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing body\"}");
             return;
         }
-        String body = s_server.arg("plain");
-        if (!SettingsStore::applyJson(settings, body.c_str())) {
+        if (!SettingsStore::applyJson(settings, s_server.arg("plain").c_str())) {
             s_server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid json\"}");
             return;
         }
@@ -405,7 +449,7 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         s_server.send(200, "application/json", "{\"ok\":true}");
     });
 
-    // Server-side address / city / airport geocoder via OpenStreetMap Nominatim
+    // Address / city / airport geocoder via OpenStreetMap Nominatim
     s_server.on("/api/geocode", HTTP_GET, []() {
         String q = s_server.arg("q");
         q.trim();
@@ -425,13 +469,7 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         http.setTimeout(8000);
         http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
 
-        if (!http.begin(client, url)) {
-            s_server.send(502, "application/json", "{\"ok\":false}");
-            return;
-        }
-
-        int code = http.GET();
-        if (code != HTTP_CODE_OK) {
+        if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK) {
             http.end();
             s_server.send(502, "application/json", "{\"ok\":false}");
             return;
@@ -441,10 +479,8 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         filter[0]["lat"]          = true;
         filter[0]["lon"]          = true;
         filter[0]["display_name"] = true;
-
         JsonDocument doc;
-        DeserializationError err = deserializeJson(doc, http.getStream(),
-                                                   DeserializationOption::Filter(filter));
+        DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
         http.end();
 
         if (err || !doc.is<JsonArray>() || doc.as<JsonArray>().size() == 0) {
@@ -458,13 +494,198 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         out["lat"]  = strtod(first["lat"] | "0", nullptr);
         out["lon"]  = strtod(first["lon"] | "0", nullptr);
         out["name"] = first["display_name"] | "";
-
         String resp;
         serializeJson(out, resp);
         s_server.send(200, "application/json", resp);
     });
 
-    s_server.on("/api/status", HTTP_GET, [&snapshot, &currentFps, &quietActive, &tempMuted]() {
+    // Automatic 3 nearest airports lookup via OpenStreetMap Overpass API (keyless!)
+    s_server.on("/api/airports/nearest", HTTP_GET, [&settings]() {
+        if (!SettingsStore::hasValidLocation(settings) || WiFi.status() != WL_CONNECTED) {
+            s_server.send(400, "application/json", "{\"ok\":false,\"airports\":[]}");
+            return;
+        }
+
+        char query[220];
+        snprintf(query, sizeof(query),
+                 "[out:json][timeout:10];(node[\"aeroway\"=\"aerodrome\"][\"iata\"](around:180000,%.4f,%.4f);"
+                 "way[\"aeroway\"=\"aerodrome\"][\"iata\"](around:180000,%.4f,%.4f););out center 20;",
+                 settings.homeLat, settings.homeLon, settings.homeLat, settings.homeLon);
+
+        WiFiClientSecure client;
+        client.setInsecure();
+        client.setTimeout(10);
+
+        HTTPClient http;
+        http.useHTTP10(true);
+        http.setConnectTimeout(7000);
+        http.setTimeout(10000);
+        http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
+
+        if (!http.begin(client, "https://overpass-api.de/api/interpreter")) {
+            s_server.send(502, "application/json", "{\"ok\":false,\"airports\":[]}");
+            return;
+        }
+        http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+        int code = http.POST("data=" + urlEncode(query));
+        if (code != HTTP_CODE_OK) {
+            http.end();
+            s_server.send(502, "application/json", "{\"ok\":false,\"airports\":[]}");
+            return;
+        }
+
+        JsonDocument filter;
+        filter["elements"][0]["lat"]          = true;
+        filter["elements"][0]["lon"]          = true;
+        filter["elements"][0]["center"]["lat"] = true;
+        filter["elements"][0]["center"]["lon"] = true;
+        filter["elements"][0]["tags"]["iata"]  = true;
+        filter["elements"][0]["tags"]["icao"]  = true;
+
+        JsonDocument doc;
+        DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+        http.end();
+
+        if (err) {
+            s_server.send(502, "application/json", "{\"ok\":false,\"airports\":[]}");
+            return;
+        }
+
+        struct FoundApt { char code[6]; double lat; double lon; float dist; };
+        FoundApt top[3];
+        memset(top, 0, sizeof(top));
+        int foundCnt = 0;
+
+        for (JsonObject el : doc["elements"].as<JsonArray>()) {
+            const char* codeStr = el["tags"]["icao"] | (el["tags"]["iata"] | "");
+            if (!codeStr || codeStr[0] == '\0') continue;
+            double lat = el["lat"].is<double>() ? el["lat"].as<double>() : (el["center"]["lat"] | 0.0);
+            double lon = el["lon"].is<double>() ? el["lon"].as<double>() : (el["center"]["lon"] | 0.0);
+            if (fabs(lat) < 0.001 && fabs(lon) < 0.001) continue;
+
+            float d = quickDistNm(settings.homeLat, settings.homeLon, lat, lon);
+            bool dup = false;
+            for (int i = 0; i < foundCnt; ++i) {
+                if (strcmp(top[i].code, codeStr) == 0) { dup = true; break; }
+            }
+            if (dup) continue;
+
+            if (foundCnt < 3 || d < top[2].dist) {
+                int pos = (foundCnt < 3) ? foundCnt : 2;
+                while (pos > 0 && d < top[pos - 1].dist) {
+                    if (pos < 3) top[pos] = top[pos - 1];
+                    --pos;
+                }
+                strlcpy(top[pos].code, codeStr, sizeof(top[pos].code));
+                top[pos].lat  = lat;
+                top[pos].lon  = lon;
+                top[pos].dist = d;
+                if (foundCnt < 3) ++foundCnt;
+            }
+        }
+
+        JsonDocument out;
+        out["ok"] = (foundCnt > 0);
+        JsonArray arr = out["airports"].to<JsonArray>();
+        for (int i = 0; i < foundCnt; ++i) {
+            JsonObject o = arr.add<JsonObject>();
+            o["code"] = top[i].code;
+            o["lat"]  = top[i].lat;
+            o["lon"]  = top[i].lon;
+            o["dist"] = top[i].dist;
+        }
+        String resp;
+        serializeJson(out, resp);
+        s_server.send(200, "application/json", resp);
+    });
+
+    // Saved Multi-SSID Wi-Fi Manager APIs (NEVER exposes passwords!)
+    s_server.on("/api/wifi", HTTP_GET, []() {
+        SavedWifi list[MAX_SAVED_WIFI];
+        SettingsStore::loadSavedWifi(list);
+        JsonDocument doc;
+        JsonArray arr = doc["networks"].to<JsonArray>();
+        for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+            if (list[i].ssid[0] == '\0') continue;
+            JsonObject o = arr.add<JsonObject>();
+            o["ssid"]    = list[i].ssid;
+            o["hasPass"] = (list[i].pass[0] != '\0');
+        }
+        String out;
+        serializeJson(doc, out);
+        s_server.send(200, "application/json", out);
+    });
+
+    s_server.on("/api/wifi/scan", HTTP_GET, []() {
+        int n = WiFi.scanNetworks(false, false);
+        JsonDocument doc;
+        JsonArray arr = doc.to<JsonArray>();
+        int lim = (n > 15) ? 15 : n;
+        for (int i = 0; i < lim; ++i) {
+            JsonObject o = arr.add<JsonObject>();
+            o["ssid"] = WiFi.SSID(i);
+            o["rssi"] = WiFi.RSSI(i);
+        }
+        WiFi.scanDelete();
+        String out;
+        serializeJson(doc, out);
+        s_server.send(200, "application/json", out);
+    });
+
+    s_server.on("/api/wifi/save", HTTP_POST, []() {
+        JsonDocument doc;
+        if (!s_server.hasArg("plain") || deserializeJson(doc, s_server.arg("plain"))) {
+            s_server.send(400, "application/json", "{\"ok\":false}");
+            return;
+        }
+        const char* ssid = doc["ssid"] | "";
+        const char* pass = doc["pass"] | "";
+        bool conn = doc["connect"] | false;
+        if (!SettingsStore::addOrUpdateSavedWifi(ssid, pass)) {
+            s_server.send(400, "application/json", "{\"ok\":false}");
+            return;
+        }
+        s_server.send(200, "application/json", "{\"ok\":true}");
+        if (conn) {
+            delay(150);
+            WiFi.disconnect(false);
+            WiFi.begin(ssid, pass);
+        }
+    });
+
+    s_server.on("/api/wifi/connect", HTTP_POST, []() {
+        JsonDocument doc;
+        if (!s_server.hasArg("plain") || deserializeJson(doc, s_server.arg("plain"))) {
+            s_server.send(400, "application/json", "{\"ok\":false}");
+            return;
+        }
+        const char* ssid = doc["ssid"] | "";
+        SavedWifi list[MAX_SAVED_WIFI];
+        SettingsStore::loadSavedWifi(list);
+        for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+            if (strcmp(list[i].ssid, ssid) == 0) {
+                s_server.send(200, "application/json", "{\"ok\":true}");
+                delay(150);
+                WiFi.disconnect(false);
+                WiFi.begin(list[i].ssid, list[i].pass);
+                return;
+            }
+        }
+        s_server.send(404, "application/json", "{\"ok\":false}");
+    });
+
+    s_server.on("/api/wifi/delete", HTTP_POST, []() {
+        JsonDocument doc;
+        if (!s_server.hasArg("plain") || deserializeJson(doc, s_server.arg("plain"))) {
+            s_server.send(400, "application/json", "{\"ok\":false}");
+            return;
+        }
+        SettingsStore::removeSavedWifi(doc["ssid"] | "");
+        s_server.send(200, "application/json", "{\"ok\":true}");
+    });
+
+    // Zero-churn /api/status (stack flags buffer + single String reserve!)
+    s_server.on("/api/status", HTTP_GET, [&settings, &snapshot, &currentFps, &quietActive, &tempMuted]() {
         JsonDocument doc;
         doc["version"]       = APP_VERSION;
         doc["variant"]       = CYD_VARIANT_NAME;
@@ -474,6 +695,10 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         doc["freeHeap"]      = ESP.getFreeHeap();
         doc["minHeap"]       = ESP.getMinFreeHeap();
         doc["fps"]           = currentFps;
+        doc["radiusNm"]      = settings.radiusNm;
+        doc["theme"]         = settings.theme;
+        doc["units"]         = settings.units;
+        doc["labelFormat"]   = settings.labelFormat;
         doc["aircraftCount"] = snapshot.count;
         doc["milCount"]      = snapshot.milCount;
         doc["watchCount"]    = snapshot.watchCount;
@@ -484,27 +709,39 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         doc["otaStatus"]     = OtaUpdater::lastStatus();
 
         JsonArray arr = doc["aircraft"].to<JsonArray>();
-        uint16_t maxRows = (snapshot.count < 24) ? snapshot.count : 24;
+        uint16_t maxRows = (snapshot.count < 32) ? snapshot.count : 32;
         for (uint16_t i = 0; i < maxRows; ++i) {
             const AircraftData& ac = snapshot.aircraft[i];
             JsonObject o = arr.add<JsonObject>();
+            o["hex"] = ac.hex;
             o["cs"]  = ac.callsign;
+            o["reg"] = ac.reg;
             o["t"]   = ac.type;
+            o["sqk"] = ac.squawk;
             o["d"]   = ac.distanceNm;
+            o["brg"] = ac.bearingDeg;
             o["alt"] = ac.altitudeFt;
+            o["vs"]  = ac.vertRateFpm;
             o["gnd"] = ac.onGround;
+            o["emg"] = ac.emergency;
             o["spd"] = ac.speedKt;
             o["hdg"] = ac.headingDeg;
-            String flags;
-            if (ac.emergency) flags += "EMG ";
-            if (ac.watched)   flags += "W ";
-            if (ac.dbFlags & DBFLAG_MILITARY) flags += "MIL ";
-            if (ac.dbFlags & DBFLAG_INTERESTING) flags += "GOV";
-            flags.trim();
+            o["lat"] = ac.lat;
+            o["lon"] = ac.lon;
+
+            char flags[20];
+            flags[0] = '\0';
+            if (ac.emergency)                    strlcat(flags, "EMG ", sizeof(flags));
+            if (ac.watched)                      strlcat(flags, "W ", sizeof(flags));
+            if (ac.dbFlags & DBFLAG_MILITARY)    strlcat(flags, "MIL ", sizeof(flags));
+            if (ac.dbFlags & DBFLAG_INTERESTING) strlcat(flags, "GOV", sizeof(flags));
+            size_t fl = strlen(flags);
+            if (fl > 0 && flags[fl - 1] == ' ') flags[fl - 1] = '\0';
             o["f"] = flags;
         }
 
         String out;
+        out.reserve(2048);
         serializeJson(doc, out);
         s_server.send(200, "application/json", out);
     });
@@ -516,13 +753,13 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
             return;
         }
         const char* a = doc["action"] | "";
-        if (strcmp(a, "calibrate") == 0)      s_pendingAction = LAN_ACTION_CALIBRATE;
-        else if (strcmp(a, "mute") == 0)      s_pendingAction = LAN_ACTION_TOGGLE_MUTE;
-        else if (strcmp(a, "beep") == 0)      s_pendingAction = LAN_ACTION_TEST_BEEP;
-        else if (strcmp(a, "refresh") == 0)   s_pendingAction = LAN_ACTION_REFRESH;
-        else if (strcmp(a, "portal") == 0)    s_pendingAction = LAN_ACTION_OPEN_PORTAL;
-        else if (strcmp(a, "ota") == 0)       s_pendingAction = LAN_ACTION_CHECK_OTA;
-        else if (strcmp(a, "reboot") == 0)    s_pendingAction = LAN_ACTION_REBOOT;
+        if (strcmp(a, "calibrate") == 0)    s_pendingAction = LAN_ACTION_CALIBRATE;
+        else if (strcmp(a, "mute") == 0)    s_pendingAction = LAN_ACTION_TOGGLE_MUTE;
+        else if (strcmp(a, "beep") == 0)    s_pendingAction = LAN_ACTION_TEST_BEEP;
+        else if (strcmp(a, "refresh") == 0) s_pendingAction = LAN_ACTION_REFRESH;
+        else if (strcmp(a, "portal") == 0)  s_pendingAction = LAN_ACTION_OPEN_PORTAL;
+        else if (strcmp(a, "ota") == 0)     s_pendingAction = LAN_ACTION_CHECK_OTA;
+        else if (strcmp(a, "reboot") == 0)  s_pendingAction = LAN_ACTION_REBOOT;
         else {
             s_server.send(400, "application/json", "{\"ok\":false,\"error\":\"unknown\"}");
             return;
@@ -562,21 +799,15 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
             HTTPUpload& upload = s_server.upload();
             if (upload.status == UPLOAD_FILE_START) {
                 s_otaUploadOk = Update.begin(UPDATE_SIZE_UNKNOWN);
-                Serial.printf("[ota-upload] Start: %s (ok=%d)\n", upload.filename.c_str(), s_otaUploadOk ? 1 : 0);
             } else if (upload.status == UPLOAD_FILE_WRITE && s_otaUploadOk) {
-                if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-                    s_otaUploadOk = false;
-                }
+                if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) s_otaUploadOk = false;
             } else if (upload.status == UPLOAD_FILE_END && s_otaUploadOk) {
                 s_otaUploadOk = Update.end(true);
-                Serial.printf("[ota-upload] End: ok=%d bytes=%u\n", s_otaUploadOk ? 1 : 0, upload.totalSize);
             }
         }
     );
 
-    s_server.onNotFound([]() {
-        s_server.send(404, "text/plain", "Not found");
-    });
+    s_server.onNotFound([]() { s_server.send(404, "text/plain", "Not found"); });
 }
 
 AppSettings*         s_settingsPtr = nullptr;
@@ -625,11 +856,8 @@ void handle(AppSettings& settings, const RadarSnapshot& snapshot,
         s_routesBound = true;
     }
 
-    if (!s_running && WiFi.status() == WL_CONNECTED) {
-        start();
-    }
+    if (!s_running && WiFi.status() == WL_CONNECTED) start();
 
-    // Slight poll throttle keeps Core 1 frame pacing crisp when idle
     uint32_t nowMs = millis();
     if (s_running && (nowMs - s_lastPollMs) >= 10UL) {
         s_lastPollMs = nowMs;

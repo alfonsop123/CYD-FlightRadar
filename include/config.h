@@ -6,7 +6,7 @@
 // Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "1.5.0"
+#define APP_VERSION         "1.6.0"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
 #define MDNS_HOSTNAME       "cyd-flightradar"
@@ -133,6 +133,7 @@
 #define DEFAULT_FPS_CAP         30
 #define MAX_AIRCRAFT            64
 #define MAX_AIRPORTS            3
+#define MAX_SAVED_WIFI          3
 #define TRAIL_POINTS            8
 #define DEAD_RECKON_MAX_SEC     30.0f
 #define CUSTOM_URL_MAX_LEN      192
@@ -267,6 +268,31 @@ struct ThemePalette {
     uint16_t proxRing;
 };
 
+// Radar on-screen aircraft label formats
+enum LabelFormat : uint8_t {
+    LBL_CALLSIGN         = 0,  // DAL123
+    LBL_CALLSIGN_ALT     = 1,  // DAL123 34k
+    LBL_ALT_SPD          = 2,  // 34k 450kt
+    LBL_CALLSIGN_SPD     = 3,  // DAL123 450
+    LBL_TYPE_ALT         = 4,  // B738 34k
+    LBL_CALLSIGN_ALT_SPD = 5,  // DAL123 34k 450
+    LBL_FORMAT_COUNT     = 6
+};
+
+// Sidebar detail card visibility bitmask
+#define DTL_ROUTE            0x01
+#define DTL_DIST_BRG         0x02
+#define DTL_ALT_VS           0x04
+#define DTL_SPEED            0x08
+#define DTL_HDG              0x10
+#define DTL_SQUAWK           0x20
+#define DTL_REG_HEX          0x40
+#define DTL_DEFAULT_MASK     0x7F
+
+struct SavedWifi {
+    char ssid[33];
+    char pass[65];
+};
 struct AirportMarker {
     char   code[6];
     double lat;
@@ -300,6 +326,8 @@ struct AppSettings {
     uint8_t  language;
     uint16_t pollIntervalSec;
     uint8_t  fpsCap;           // 15, 24, or 30 FPS
+    uint8_t  labelFormat;      // LabelFormat enum
+    uint8_t  detailMask;       // DTL_* bitmask for locked sidebar card
     uint8_t  theme;
     uint8_t  altFilter;
     int32_t  minAltFt;
@@ -322,6 +350,8 @@ struct AppSettings {
     bool     quietMuteAudio;
     bool     quietAutoDim;
     bool     quietNightTheme;
+    uint16_t sleepTimeoutMin;  // 0 = always on; otherwise backlight off after N min idle
+    bool     sleepOnlyQuiet;   // Only auto-sleep screen during Quiet Hours
     char     airportsStr[AIRPORTS_STR_MAX_LEN];
     bool     sdLogEnabled;
     int16_t  tsMinX;

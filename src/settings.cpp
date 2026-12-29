@@ -38,6 +38,8 @@ void setDefaults(AppSettings& s) {
     s.language        = LANG_EN;
     s.pollIntervalSec = DEFAULT_POLL_SEC;
     s.fpsCap          = DEFAULT_FPS_CAP;
+    s.labelFormat     = LBL_CALLSIGN;
+    s.detailMask      = DTL_DEFAULT_MASK;
     s.theme           = THEME_GREEN;
     s.altFilter       = FILTER_ALL;
     s.minAltFt        = DEFAULT_ALT_MIN_FT;
@@ -60,6 +62,8 @@ void setDefaults(AppSettings& s) {
     s.quietMuteAudio  = true;
     s.quietAutoDim    = true;
     s.quietNightTheme = true;
+    s.sleepTimeoutMin = 0;
+    s.sleepOnlyQuiet  = false;
     s.airportsStr[0]  = '\0';
     s.sdLogEnabled    = false;
     s.tsMinX          = TS_MINX;
@@ -102,6 +106,9 @@ void load(AppSettings& s) {
 
     s.pollIntervalSec = constrain(prefs.getUShort("poll", DEFAULT_POLL_SEC), MIN_POLL_SEC, MAX_POLL_SEC);
     s.fpsCap          = clampFpsCap(prefs.getUChar("fps", DEFAULT_FPS_CAP));
+    uint8_t lblFmt    = prefs.getUChar("lblfmt", LBL_CALLSIGN);
+    s.labelFormat     = (lblFmt < LBL_FORMAT_COUNT) ? lblFmt : LBL_CALLSIGN;
+    s.detailMask      = prefs.getUChar("dtlmask", DTL_DEFAULT_MASK);
 
     uint8_t theme = prefs.getUChar("theme", THEME_GREEN);
     s.theme = (theme < THEME_COUNT) ? theme : THEME_GREEN;
@@ -134,6 +141,8 @@ void load(AppSettings& s) {
     s.quietMuteAudio  = prefs.getBool("qmute", true);
     s.quietAutoDim    = prefs.getBool("qdim", true);
     s.quietNightTheme = prefs.getBool("qnight", true);
+    s.sleepTimeoutMin = constrain(prefs.getUShort("sleep", 0), 0, 240);
+    s.sleepOnlyQuiet  = prefs.getBool("sleepq", false);
 
     strlcpy(s.airportsStr, prefs.getString("apts", "").c_str(), sizeof(s.airportsStr));
     s.sdLogEnabled = prefs.getBool("sdlog", false);
@@ -167,6 +176,8 @@ void save(const AppSettings& s) {
     prefs.putUChar("lang", s.language);
     prefs.putUShort("poll", s.pollIntervalSec);
     prefs.putUChar("fps", s.fpsCap);
+    prefs.putUChar("lblfmt", s.labelFormat);
+    prefs.putUChar("dtlmask", s.detailMask);
     prefs.putUChar("theme", s.theme);
     prefs.putUChar("filter", s.altFilter);
     prefs.putInt("minalt", s.minAltFt);
@@ -189,6 +200,8 @@ void save(const AppSettings& s) {
     prefs.putBool("qmute", s.quietMuteAudio);
     prefs.putBool("qdim", s.quietAutoDim);
     prefs.putBool("qnight", s.quietNightTheme);
+    prefs.putUShort("sleep", s.sleepTimeoutMin);
+    prefs.putBool("sleepq", s.sleepOnlyQuiet);
     prefs.putString("apts", s.airportsStr);
     prefs.putBool("sdlog", s.sdLogEnabled);
     prefs.putShort("tsminx", s.tsMinX);
@@ -240,6 +253,8 @@ String toJson(const AppSettings& s) {
     doc["language"]        = s.language;
     doc["pollIntervalSec"] = s.pollIntervalSec;
     doc["fpsCap"]          = s.fpsCap;
+    doc["labelFormat"]     = s.labelFormat;
+    doc["detailMask"]      = s.detailMask;
     doc["theme"]           = s.theme;
     doc["altFilter"]       = s.altFilter;
     doc["minAltFt"]        = s.minAltFt;
@@ -262,6 +277,8 @@ String toJson(const AppSettings& s) {
     doc["quietMuteAudio"]  = s.quietMuteAudio;
     doc["quietAutoDim"]    = s.quietAutoDim;
     doc["quietNightTheme"] = s.quietNightTheme;
+    doc["sleepTimeoutMin"] = s.sleepTimeoutMin;
+    doc["sleepOnlyQuiet"]  = s.sleepOnlyQuiet;
     doc["airportsStr"]     = s.airportsStr;
     doc["sdLogEnabled"]    = s.sdLogEnabled;
     doc["tsMinX"]          = s.tsMinX;
@@ -304,6 +321,8 @@ bool applyJson(AppSettings& s, const char* json) {
     if (doc["language"].is<int>())        s.language        = constrain(doc["language"].as<int>(), 0, LANG_COUNT - 1);
     if (doc["pollIntervalSec"].is<int>()) s.pollIntervalSec = constrain(doc["pollIntervalSec"].as<int>(), MIN_POLL_SEC, MAX_POLL_SEC);
     if (doc["fpsCap"].is<int>())          s.fpsCap          = clampFpsCap(static_cast<uint8_t>(doc["fpsCap"].as<int>()));
+    if (doc["labelFormat"].is<int>())     s.labelFormat     = constrain(doc["labelFormat"].as<int>(), 0, LBL_FORMAT_COUNT - 1);
+    if (doc["detailMask"].is<int>())      s.detailMask      = static_cast<uint8_t>(doc["detailMask"].as<int>() & 0x7F);
     if (doc["theme"].is<int>())           s.theme           = constrain(doc["theme"].as<int>(), 0, THEME_COUNT - 1);
     if (doc["altFilter"].is<int>())       s.altFilter       = constrain(doc["altFilter"].as<int>(), 0, FILTER_COUNT - 1);
     if (doc["minAltFt"].is<int>())        s.minAltFt        = constrain(doc["minAltFt"].as<int>(), 0, 50000);
@@ -327,6 +346,8 @@ bool applyJson(AppSettings& s, const char* json) {
     if (doc["quietMuteAudio"].is<bool>()) s.quietMuteAudio  = doc["quietMuteAudio"].as<bool>();
     if (doc["quietAutoDim"].is<bool>())   s.quietAutoDim    = doc["quietAutoDim"].as<bool>();
     if (doc["quietNightTheme"].is<bool>())s.quietNightTheme = doc["quietNightTheme"].as<bool>();
+    if (doc["sleepTimeoutMin"].is<int>()) s.sleepTimeoutMin = constrain(doc["sleepTimeoutMin"].as<int>(), 0, 240);
+    if (doc["sleepOnlyQuiet"].is<bool>()) s.sleepOnlyQuiet  = doc["sleepOnlyQuiet"].as<bool>();
     if (doc["airportsStr"].is<const char*>()) strlcpy(s.airportsStr, doc["airportsStr"].as<const char*>(), sizeof(s.airportsStr));
     if (doc["sdLogEnabled"].is<bool>())   s.sdLogEnabled    = doc["sdLogEnabled"].as<bool>();
     if (doc["tsMinX"].is<int>())          s.tsMinX          = static_cast<int16_t>(constrain(doc["tsMinX"].as<int>(), 0, 4095));
@@ -339,6 +360,97 @@ bool applyJson(AppSettings& s, const char* json) {
 
     s.configured = true;
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Saved Multi-SSID Wi-Fi Store (NVS namespace "fr_wifi")
+// ---------------------------------------------------------------------------
+void loadSavedWifi(SavedWifi list[MAX_SAVED_WIFI]) {
+    for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+        list[i].ssid[0] = '\0';
+        list[i].pass[0] = '\0';
+    }
+    Preferences prefs;
+    if (!prefs.begin("fr_wifi", true)) return;
+    char ks[8], kp[8];
+    for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+        snprintf(ks, sizeof(ks), "s%d", i);
+        snprintf(kp, sizeof(kp), "p%d", i);
+        strlcpy(list[i].ssid, prefs.getString(ks, "").c_str(), sizeof(list[i].ssid));
+        strlcpy(list[i].pass, prefs.getString(kp, "").c_str(), sizeof(list[i].pass));
+    }
+    prefs.end();
+}
+
+void saveSavedWifi(const SavedWifi list[MAX_SAVED_WIFI]) {
+    Preferences prefs;
+    if (!prefs.begin("fr_wifi", false)) return;
+    char ks[8], kp[8];
+    for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+        snprintf(ks, sizeof(ks), "s%d", i);
+        snprintf(kp, sizeof(kp), "p%d", i);
+        prefs.putString(ks, list[i].ssid);
+        prefs.putString(kp, list[i].pass);
+    }
+    prefs.end();
+}
+
+bool addOrUpdateSavedWifi(const char* ssid, const char* pass) {
+    if (!ssid || ssid[0] == '\0') return false;
+    SavedWifi list[MAX_SAVED_WIFI];
+    loadSavedWifi(list);
+
+    int target = -1;
+    for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+        if (strcmp(list[i].ssid, ssid) == 0) {
+            target = i;
+            break;
+        }
+    }
+    if (target < 0) {
+        for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+            if (list[i].ssid[0] == '\0') { target = i; break; }
+        }
+    }
+    if (target < 0) {
+        // Shift older slots up so the newest network takes slot 0
+        for (int i = MAX_SAVED_WIFI - 1; i > 0; --i) {
+            list[i] = list[i - 1];
+        }
+        target = 0;
+    }
+
+    strlcpy(list[target].ssid, ssid, sizeof(list[target].ssid));
+    if (pass) {
+        strlcpy(list[target].pass, pass, sizeof(list[target].pass));
+    }
+    saveSavedWifi(list);
+    return true;
+}
+
+bool removeSavedWifi(const char* ssid) {
+    if (!ssid || ssid[0] == '\0') return false;
+    SavedWifi list[MAX_SAVED_WIFI];
+    loadSavedWifi(list);
+    bool removed = false;
+    for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+        if (strcmp(list[i].ssid, ssid) == 0) {
+            list[i].ssid[0] = '\0';
+            list[i].pass[0] = '\0';
+            removed = true;
+        }
+    }
+    if (removed) saveSavedWifi(list);
+    return removed;
+}
+
+bool hasAnySavedWifi() {
+    SavedWifi list[MAX_SAVED_WIFI];
+    loadSavedWifi(list);
+    for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+        if (list[i].ssid[0] != '\0') return true;
+    }
+    return false;
 }
 
 } // namespace SettingsStore

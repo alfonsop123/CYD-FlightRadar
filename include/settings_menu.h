@@ -13,7 +13,20 @@ enum MenuAction : uint8_t {
     MENU_CLOSE              // Return to live radar screen
 };
 
+enum FirstBootChoice : uint8_t {
+    FB_NONE = 0,
+    FB_WIFI_AP,
+    FB_ON_DEVICE,
+    FB_DEMO
+};
+
 namespace SettingsMenu {
+
+// Draws the First-Boot Welcome Chooser (3 big choices instead of forcing AP immediately).
+void drawFirstBootChooser(TFT_eSPI& tft);
+
+// Handles a tap on the First-Boot Welcome Chooser.
+FirstBootChoice handleFirstBootTap(int16_t sx, int16_t sy);
 
 // Draws the full on-device settings screen (Wi-Fi IP banner + 12 big touch tiles).
 void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted);

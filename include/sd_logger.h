@@ -23,6 +23,6 @@ void listLogsJson(String& outJson);
 bool openLogFile(const char* filename, void* outFileHandle);
 
 // Streams a log file safely over HTTP (avoids exposing fs::File in header).
-bool readLogToString(const char* filename, String& outContent, size_t maxBytes = 32768);
+bool readLogToString(const char* filename, String& outContent, size_t maxBytes = 16384);
 
 } // namespace SdLogger

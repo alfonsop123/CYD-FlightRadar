@@ -31,11 +31,13 @@ uint32_t g_lastRenderMs    = 0;
 uint32_t g_lastLdrMs       = 0;
 uint32_t g_lastReconnectMs = 0;
 uint32_t g_lastDiagMs      = 0;
+uint32_t g_lastActivityMs  = 0;
 uint32_t g_framesInWindow  = 0;
 float    g_currentFps      = 0.0f;
 float    g_smoothedDuty    = BL_DEFAULT_DUTY;
 bool     g_lastQuietActive = false;
 bool     g_tempMuted       = false;
+bool     g_screenSleeping  = false;
 bool     g_inSettingsMenu  = false;
 uint32_t g_menuOpenedMs    = 0;
 
@@ -99,7 +101,32 @@ bool isQuietHoursNow() {
     return (s < e) ? (hr >= s && hr < e) : (hr >= s || hr < e);
 }
 
+void wakeScreen(uint32_t nowMs) {
+    g_lastActivityMs = nowMs;
+    if (g_screenSleeping) {
+        g_screenSleeping = false;
+        applyBacklightImmediate(g_settings.brightness);
+        Serial.println("[power] Screen woken by touch");
+    }
+}
+
 void updateBacklight(bool quietActive, uint32_t nowMs) {
+    // Check configurable wake/tap backlight auto-sleep timeout
+    bool sleepAllowed = (g_settings.sleepTimeoutMin > 0) && (!g_settings.sleepOnlyQuiet || quietActive);
+    if (sleepAllowed && !g_inSettingsMenu) {
+        uint32_t timeoutMs = static_cast<uint32_t>(g_settings.sleepTimeoutMin) * 60000UL;
+        if ((nowMs - g_lastActivityMs) >= timeoutMs) {
+            if (!g_screenSleeping) {
+                g_screenSleeping = true;
+                ledcWrite(BL_PWM_CHANNEL, 0);
+                Serial.println("[power] Screen sleeping (tap anywhere to wake)");
+            }
+            return;
+        }
+    } else if (g_screenSleeping) {
+        wakeScreen(nowMs);
+    }
+
     if (quietActive && g_settings.quietAutoDim) {
         if (static_cast<uint8_t>(g_smoothedDuty + 0.5f) != BL_MIN_DUTY) {
             applyBacklightImmediate(BL_MIN_DUTY);
@@ -232,6 +259,55 @@ void runOtaFromGitHub() {
 
 } // namespace
 
+bool connectSavedWifiList() {
+    SavedWifi list[MAX_SAVED_WIFI];
+    SettingsStore::loadSavedWifi(list);
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    for (int i = 0; i < MAX_SAVED_WIFI; ++i) {
+        if (list[i].ssid[0] == '\0') continue;
+        Serial.printf("[wifi] Trying saved network: %s\n", list[i].ssid);
+        WiFi.begin(list[i].ssid, list[i].pass);
+        uint32_t start = millis();
+        while (WiFi.status() != WL_CONNECTED && (millis() - start) < 7000UL) {
+            delay(100);
+        }
+        if (WiFi.status() == WL_CONNECTED) return true;
+    }
+    return false;
+}
+
+void runFirstBootChooser() {
+    SettingsMenu::drawFirstBootChooser(g_tft);
+    for (;;) {
+        int16_t tx = 0, ty = 0;
+        if (TouchManager::pollEvent(tx, ty) == TOUCH_TAP) {
+            FirstBootChoice ch = SettingsMenu::handleFirstBootTap(tx, ty);
+            if (ch == FB_WIFI_AP) {
+                ConfigPortal::openOnDemand(g_settings, g_tft);
+                // Persist Wi-FiManager creds into our multi-SSID list too!
+                if (WiFi.status() == WL_CONNECTED) {
+                    SettingsStore::addOrUpdateSavedWifi(WiFi.SSID().c_str(), WiFi.psk().c_str());
+                }
+                applyTouchAndDisplay();
+                maybeRunTouchCalibration();
+                return;
+            } else if (ch == FB_ON_DEVICE) {
+                g_inSettingsMenu = true;
+                g_menuOpenedMs   = millis();
+                SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                return;
+            } else if (ch == FB_DEMO) {
+                g_settings.demoMode   = true;
+                g_settings.configured = true;
+                SettingsStore::save(g_settings);
+                return;
+            }
+        }
+        delay(15);
+    }
+}
+
 void setup() {
     Serial.begin(115200);
     delay(150);
@@ -240,11 +316,12 @@ void setup() {
     initBoardPins();
     SettingsStore::load(g_settings);
     applyBacklightImmediate(g_settings.brightness);
+    g_lastActivityMs = millis();
 
     // Allocate 220x220 8-bit sprite BEFORE Wi-Fi/TLS fragments heap.
     g_tft.init();
     g_ui.begin(g_settings);
-    g_ui.drawSplash("Initializing touch & Wi-Fi...");
+    g_ui.drawSplash("Initializing...");
 
     TouchManager::begin(g_settings);
 
@@ -259,21 +336,33 @@ void setup() {
     } else if (g_settings.demoMode) {
         g_ui.drawSplash("Starting Demo Mode...");
         SdLogger::begin(g_settings.sdLogEnabled);
-        delay(350);
+        delay(300);
+    } else if (!g_settings.configured && !SettingsStore::hasAnySavedWifi()) {
+        // First boot: let the user choose between AP Hotspot, On-Device Settings, or Demo!
+        runFirstBootChooser();
     } else {
         g_ui.drawSplash("Connecting to Wi-Fi...");
-        ConfigPortal::autoConnect(g_settings, g_tft);
+        if (!connectSavedWifiList()) {
+            ConfigPortal::autoConnect(g_settings, g_tft);
+            if (WiFi.status() == WL_CONNECTED) {
+                SettingsStore::addOrUpdateSavedWifi(WiFi.SSID().c_str(), WiFi.psk().c_str());
+            }
+        }
         applyTouchAndDisplay();
         maybeRunTouchCalibration();
     }
 
-    g_ui.drawStaticFrame(g_settings, g_tempMuted);
+    if (!g_inSettingsMenu) {
+        g_ui.drawStaticFrame(g_settings, g_tempMuted);
+    }
     AdsbClient::start(g_settings);
 
     if (WiFi.status() == WL_CONNECTED) {
         LanWeb::start();
-        String ipMsg = String("WEB: ") + WiFi.localIP().toString();
-        g_ui.showToast(ipMsg.c_str(), millis(), 2800UL);
+        if (!g_inSettingsMenu) {
+            String ipMsg = String("WEB: ") + WiFi.localIP().toString();
+            g_ui.showToast(ipMsg.c_str(), millis(), 2800UL);
+        }
     }
 }
 
@@ -307,6 +396,7 @@ void loop() {
     LanWeb::handle(g_settings, g_snapshot, g_currentFps, quietActive, g_tempMuted, lanAct);
     switch (lanAct) {
         case LAN_ACTION_SETTINGS_CHANGED:
+            wakeScreen(nowMs);
             applyTouchAndDisplay();
             if (g_inSettingsMenu) {
                 SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
@@ -352,10 +442,16 @@ void loop() {
             break;
     }
 
-    // Handle resistive touch events (routes to On-Device Settings Menu or Radar UI)
+    // Handle resistive touch events (first touch wakes screen cleanly when asleep!)
     int16_t tx = 0, ty = 0;
     TouchEvent ev = TouchManager::pollEvent(tx, ty);
     if (ev != TOUCH_NONE) {
+        if (g_screenSleeping) {
+            wakeScreen(nowMs);
+            return;  // Consume wake tap so no button triggers accidentally
+        }
+        g_lastActivityMs = nowMs;
+
         if (g_inSettingsMenu) {
             if (ev == TOUCH_TAP && (nowMs - g_menuOpenedMs) >= 150UL) {
                 MenuAction ma = SettingsMenu::handleTap(tx, ty, g_settings, g_tempMuted, g_tft);
@@ -450,7 +546,7 @@ void loop() {
     updateAlertLed(g_snapshot, quietActive, nowMs);
 
     uint32_t intervalMs = frameIntervalMs();
-    if (!g_inSettingsMenu && (nowMs - g_lastRenderMs) >= intervalMs) {
+    if (!g_screenSleeping && !g_inSettingsMenu && (nowMs - g_lastRenderMs) >= intervalMs) {
         g_lastRenderMs = nowMs;
         g_ui.render(g_snapshot, g_settings, quietActive, g_tempMuted, SdLogger::isMounted(), nowMs);
         ++g_framesInWindow;
