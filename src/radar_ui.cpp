@@ -56,13 +56,15 @@ const char* speedUnitLower(uint8_t units) {
     return (units == UNIT_KM) ? "km/h" : "kt";
 }
 
-const char* sourceBadge(uint8_t sourceMode, NetStatus status) {
+const char* sourceBadge(uint8_t sourceMode, NetStatus status, const char* activeFeed) {
     if (status == NET_DEMO) return "DEMO";
+    if (activeFeed && activeFeed[0] != '\0') return activeFeed;
     switch (sourceMode) {
-        case SOURCE_ADSB_LOL:   return "LOL";
-        case SOURCE_CUSTOM_URL: return "URL";
+        case SOURCE_AIRPLANES_LIVE: return "APL";
+        case SOURCE_ADSB_LOL:       return "LOL";
+        case SOURCE_CUSTOM_URL:     return "URL";
         case SOURCE_ADSB_FI:
-        default:                return "FI";
+        default:                    return "FI";
     }
 }
 
@@ -204,11 +206,11 @@ void RadarUI::parseAirports(const AppSettings& settings) {
     strlcpy(copy, settings.airportsStr, sizeof(copy));
 
     char* savePtr = nullptr;
-    char* entry = strtok_r(copy, ";", &savePtr);
+    char* entry = strtok_r(copy, ";\n", &savePtr);
     size_t idx = 0;
 
     while (entry && idx < MAX_AIRPORTS) {
-        while (*entry == ' ') ++entry;
+        while (*entry == ' ' || *entry == '\r' || *entry == '\t') ++entry;
         char* colon = strchr(entry, ':');
         char* comma = colon ? strchr(colon + 1, ',') : nullptr;
         if (colon && comma) {
@@ -613,10 +615,9 @@ void RadarUI::drawRingsAndCrosshairs(const AppSettings& settings, bool proxActiv
 
 void RadarUI::drawAirports(const AppSettings& settings, float scale) {
     float maxRSq = static_cast<float>(settings.radiusNm) * static_cast<float>(settings.radiusNm);
-    uint16_t markerCol = (_activeTheme == THEME_NIGHT) ? 0x8000 : COL_AIRPORT;
+    uint16_t markerCol = (_activeTheme == THEME_NIGHT) ? 0xF800 : COL_AIRPORT;
 
     _sprite.setTextDatum(TL_DATUM);
-    _sprite.setTextColor(_palette.gridLabel);
 
     for (size_t i = 0; i < MAX_AIRPORTS; ++i) {
         const AirportMarker& ap = _airports[i];
@@ -628,9 +629,17 @@ void RadarUI::drawAirports(const AppSettings& settings, float scale) {
         rotatePoint(ap.eastNm, ap.northNm, rx, ry);
         int16_t x = static_cast<int16_t>(RADAR_CX + rx * scale);
         int16_t y = static_cast<int16_t>(RADAR_CY - ry * scale);
-        _sprite.drawFastHLine(x - 3, y, 7, markerCol);
-        _sprite.drawFastVLine(x, y - 3, 7, markerCol);
-        _sprite.drawString(ap.code, x + 5, y - 3, 1);
+        if (x < 6 || x >= RADAR_SIZE - 6 || y < 6 || y >= RADAR_SIZE - 6) continue;
+
+        // Crisp airport diamond + crosshair + high-contrast code tag
+        _sprite.drawLine(x, y - 4, x + 4, y, markerCol);
+        _sprite.drawLine(x + 4, y, x, y + 4, markerCol);
+        _sprite.drawLine(x, y + 4, x - 4, y, markerCol);
+        _sprite.drawLine(x - 4, y, x, y - 4, markerCol);
+        _sprite.drawPixel(x, y, markerCol);
+        _sprite.setTextColor(markerCol, COL_BLACK);
+        int16_t lx = (x + 28 < RADAR_SIZE - 2) ? (x + 6) : (x - static_cast<int16_t>(strlen(ap.code) * 6) - 5);
+        _sprite.drawString(ap.code, lx, y - 3, 1);
     }
 }
 
@@ -1012,7 +1021,7 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
         snprintf(countBuf, sizeof(countBuf), "%u AC %uM", snapshot.count, snapshot.milCount);
     } else {
         snprintf(countBuf, sizeof(countBuf), "%u AC %s%s", snapshot.count,
-                 sourceBadge(settings.sourceMode, snapshot.status), sdMounted ? "*" : "");
+                 sourceBadge(settings.sourceMode, snapshot.status, snapshot.activeFeed), sdMounted ? "*" : "");
     }
     _tft.setTextColor(fgMain, sBg);
     _tft.drawString(countBuf, SIDEBAR_X + 5, 19, 1);
@@ -1082,38 +1091,55 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
         _tft.drawFastHLine(SIDEBAR_X + 4, 72, SIDEBAR_W - 8, COL_BORDER);
 
         char val[24];
-        if (_detailPage == 1) {
-            // Page 2: Extended Technical Details (tap sidebar card again to return / clear)
+        if (_detailPage == 2) {
+            // Page 3/3: Aircraft Type, Category, Flags & Exact Position (spacious, zero overlap!)
             _tft.setTextColor(COL_TEXT_DIM, sBg);
-            _tft.drawString("HEX / REG", sx, 76, 1);
-            snprintf(val, sizeof(val), "%s %s", locked->hex, locked->reg[0] ? locked->reg : "--");
-            _tft.setTextColor(COL_WHITE, sBg);
-            _tft.drawString(val, sx, 86, 1);
-
-            _tft.setTextColor(COL_TEXT_DIM, sBg);
-            _tft.drawString("TYPE / CAT", sx, 100, 1);
+            _tft.drawString("TYPE / CAT", sx, 76, 1);
             snprintf(val, sizeof(val), "%s %s", locked->type[0] ? locked->type : "--", categoryLabel(locked->category));
             _tft.setTextColor(COL_ALT_CRUISE, sBg);
-            _tft.drawString(val, sx, 110, 1);
+            _tft.drawString(val, sx, 87, 1);
 
             _tft.setTextColor(COL_TEXT_DIM, sBg);
-            _tft.drawString("SQK / FLAGS", sx, 124, 1);
-            snprintf(val, sizeof(val), "%s%s%s%s",
-                     locked->squawk[0] ? locked->squawk : "----",
-                     locked->emergency ? " E" : "",
-                     (locked->dbFlags & DBFLAG_MILITARY) ? " M" : "",
-                     (locked->dbFlags & DBFLAG_INTERESTING) ? " G" : "");
-            _tft.setTextColor(locked->emergency ? COL_EMERGENCY : COL_WHITE, sBg);
-            _tft.drawString(val, sx, 134, 1);
+            _tft.drawString("FLAGS", sx, 102, 1);
+            val[0] = '\0';
+            if (locked->emergency)                    strlcat(val, "EMG ", sizeof(val));
+            if (locked->watched)                      strlcat(val, "WTC ", sizeof(val));
+            if (locked->dbFlags & DBFLAG_MILITARY)    strlcat(val, "MIL ", sizeof(val));
+            if (locked->dbFlags & DBFLAG_INTERESTING) strlcat(val, "GOV", sizeof(val));
+            if (val[0] == '\0') strlcpy(val, "CIVIL", sizeof(val));
+            _tft.setTextColor(locked->emergency ? COL_EMERGENCY : fgMain, sBg);
+            _tft.drawString(val, sx, 113, 1);
 
             _tft.setTextColor(COL_TEXT_DIM, sBg);
-            _tft.drawString("POS (LAT/LON)", sx, 148, 1);
+            _tft.drawString("LAT / LON", sx, 128, 1);
             snprintf(val, sizeof(val), "%.2f,%.2f", locked->lat, locked->lon);
-            _tft.setTextColor(COL_WHITE, sBg);
-            _tft.drawString(val, sx, 158, 1);
+            _tft.setTextColor(fgMain, sBg);
+            _tft.drawString(val, sx, 139, 1);
+        } else if (_detailPage == 1) {
+            // Page 2/3: Heading, Squawk & Identifiers (cleanly spaced above nav bar!)
+            _tft.setTextColor(COL_TEXT_DIM, sBg);
+            _tft.drawString(L.hdgVs, sx, 76, 1);
+            if (locked->hasHeading) snprintf(val, sizeof(val), "%03.0fd %+d", locked->headingDeg, static_cast<int>(locked->vertRateFpm));
+            else snprintf(val, sizeof(val), "--- %+d", static_cast<int>(locked->vertRateFpm));
+            _tft.setTextColor(fgMain, sBg);
+            _tft.drawString(val, sx, 87, 1);
+
+            _tft.setTextColor(COL_TEXT_DIM, sBg);
+            _tft.drawString("SQUAWK", sx, 102, 1);
+            snprintf(val, sizeof(val), "%s%s",
+                     locked->squawk[0] ? locked->squawk : "----",
+                     locked->emergency ? " EMG!" : "");
+            _tft.setTextColor(locked->emergency ? COL_EMERGENCY : fgMain, sBg);
+            _tft.drawString(val, sx, 113, 1);
+
+            _tft.setTextColor(COL_TEXT_DIM, sBg);
+            _tft.drawString("REG / HEX", sx, 128, 1);
+            snprintf(val, sizeof(val), "%s %s", locked->reg[0] ? locked->reg : "--", locked->hex);
+            _tft.setTextColor(fgMain, sBg);
+            _tft.drawString(val, sx, 139, 1);
         } else {
-            // Page 1: Configurable Flight Telemetry Rows
-            int16_t ry = 75;
+            // Page 1/3: Primary Flight Telemetry (Dist/Brg, Alt/VS, Speed — zero clutter!)
+            int16_t ry = 76;
             uint8_t dm = settings.detailMask;
 
             if (dm & DTL_DIST_BRG) {
@@ -1123,59 +1149,42 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
                          displayDistance(locked->distanceNm, settings.units),
                          distUnitLower(settings.units),
                          locked->bearingDeg);
-                _tft.setTextColor(locked->approaching ? _palette.sweepLead : COL_WHITE, sBg);
-                _tft.drawString(val, sx, ry + 9, 1);
-                ry += 20;
+                _tft.setTextColor(locked->approaching ? _palette.sweepLead : fgMain, sBg);
+                _tft.drawString(val, sx, ry + 11, 1);
+                ry += 26;
             }
-            if ((dm & DTL_ALT_VS) && ry <= 140) {
+            if ((dm & DTL_ALT_VS) && ry <= 130) {
                 _tft.setTextColor(COL_TEXT_DIM, sBg);
                 _tft.drawString(L.alt, sx, ry, 1);
                 if (locked->onGround) strlcpy(val, L.ground, sizeof(val));
                 else formatAltitude(locked->altitudeFt, val, sizeof(val));
                 uint16_t altCol = altitudeColor(*locked, false);
                 _tft.setTextColor(altCol, sBg);
-                _tft.drawString(val, sx, ry + 9, 1);
-                if (!locked->onGround) drawTriangleArrow(_tft, SCREEN_W - 10, ry + 9, locked->vertRateFpm, altCol);
-                ry += 20;
+                _tft.drawString(val, sx, ry + 11, 1);
+                if (!locked->onGround) drawTriangleArrow(_tft, SCREEN_W - 10, ry + 10, locked->vertRateFpm, altCol);
+                ry += 26;
             }
-            if ((dm & DTL_SPEED) && ry <= 140) {
+            if ((dm & DTL_SPEED) && ry <= 132) {
                 _tft.setTextColor(COL_TEXT_DIM, sBg);
                 _tft.drawString(L.spd, sx, ry, 1);
                 snprintf(val, sizeof(val), "%.0f %s",
                          displaySpeed(locked->speedKt, settings.units),
                          speedUnitLower(settings.units));
-                _tft.setTextColor(COL_WHITE, sBg);
-                _tft.drawString(val, sx, ry + 9, 1);
-                ry += 20;
-            }
-            if ((dm & DTL_HDG) && ry <= 142) {
-                _tft.setTextColor(COL_TEXT_DIM, sBg);
-                _tft.drawString(L.hdgVs, sx, ry, 1);
-                if (locked->hasHeading) snprintf(val, sizeof(val), "%03.0fd %+d", locked->headingDeg, static_cast<int>(locked->vertRateFpm));
-                else snprintf(val, sizeof(val), "--- %+d", static_cast<int>(locked->vertRateFpm));
-                _tft.setTextColor(COL_WHITE, sBg);
-                _tft.drawString(val, sx, ry + 9, 1);
-                ry += 18;
-            }
-            if ((dm & DTL_SQUAWK) && ry <= 146) {
-                snprintf(val, sizeof(val), "SQK %s", locked->squawk[0] ? locked->squawk : "----");
-                _tft.setTextColor(COL_TEXT_DIM, sBg);
-                _tft.drawString(val, sx, ry, 1);
-                ry += 10;
-            }
-            if ((dm & DTL_REG_HEX) && ry <= 146) {
-                snprintf(val, sizeof(val), "%s", locked->reg[0] ? locked->reg : locked->hex);
-                _tft.setTextColor(COL_TEXT_DIM, sBg);
-                _tft.drawString(val, sx, ry, 1);
+                _tft.setTextColor(fgMain, sBg);
+                _tft.drawString(val, sx, ry + 11, 1);
             }
         }
 
-        // Explicit [1/2 >] / [< 2/2] page toggle + [X] close buttons (never accidentally dismiss!)
-        _tft.fillRoundRect(SIDEBAR_X + 4, 159, 50, 15, 3, COL_BTN_CFG_BG);
+        // Clean nav bar at y=159..174: [1/3 >] / [2/3 >] / [< 3/3] + [X] close
+        char pgBtn[12];
+        if (_detailPage == 0)      strlcpy(pgBtn, "1/3 >", sizeof(pgBtn));
+        else if (_detailPage == 1) strlcpy(pgBtn, "2/3 >", sizeof(pgBtn));
+        else                       strlcpy(pgBtn, "3/3 >", sizeof(pgBtn));
+        _tft.fillRoundRect(SIDEBAR_X + 4, 159, 50, 15, 3, (_activeTheme == THEME_NIGHT) ? 0x2000 : COL_BTN_CFG_BG);
         _tft.drawRoundRect(SIDEBAR_X + 4, 159, 50, 15, 3, _palette.gridOuter);
         _tft.setTextDatum(MC_DATUM);
-        _tft.setTextColor(_palette.sweepLead, COL_BTN_CFG_BG);
-        _tft.drawString(_detailPage == 0 ? "1/2 >" : "< 2/2", SIDEBAR_X + 29, 167, 1);
+        _tft.setTextColor(_palette.sweepLead, (_activeTheme == THEME_NIGHT) ? 0x2000 : COL_BTN_CFG_BG);
+        _tft.drawString(pgBtn, SIDEBAR_X + 29, 167, 1);
 
         _tft.fillRoundRect(SIDEBAR_X + 57, 159, 25, 15, 3, 0x4000);
         _tft.drawRoundRect(SIDEBAR_X + 57, 159, 25, 15, 3, COL_ERROR);
@@ -1454,12 +1463,12 @@ UiAction RadarUI::handleTouch(bool isLongPress, int16_t sx, int16_t sy,
     }
 
     if (_hasLock && hitRect(sx, sy, SIDEBAR_X, 32, SIDEBAR_W, BTN_RANGE_Y - 34)) {
-        // Explicit [X] button closes; tapping anywhere else toggles Page 1 <-> Page 2 cleanly!
+        // Explicit [X] button closes; tapping anywhere else cycles Page 1 -> 2 -> 3 -> 1 cleanly!
         if (hitRect(sx, sy, SIDEBAR_X + 55, 155, 31, 22)) {
             clearSelection();
             return UI_ACTION_TARGET_CLEARED;
         }
-        _detailPage = (_detailPage == 0) ? 1 : 0;
+        _detailPage = static_cast<uint8_t>((_detailPage + 1) % 3);
         _sidebarDirty = true;
         return UI_ACTION_NONE;
     }

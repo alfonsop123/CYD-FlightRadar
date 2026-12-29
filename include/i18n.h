@@ -72,6 +72,19 @@ struct LangStrings {
     const char* fbOpt1;
     const char* fbOpt2;
     const char* fbOpt3;
+    // Settings Page 2 tiles
+    const char* tileMore;
+    const char* tileBack;
+    const char* tileFps;
+    const char* tileCpu;
+    const char* tileLabels;
+    const char* tileTrails;
+    const char* tileSmooth;
+    const char* tileRotate;
+    const char* tileAutoBl;
+    const char* tileSleep;
+    const char* tileQuiet;
+    const char* tileSdLog;
 };
 
 inline const LangStrings& i18n(uint8_t lang) {
@@ -92,7 +105,9 @@ inline const LangStrings& i18n(uint8_t lang) {
             "THEME", "UNITS", "FILTER", "AUDIO", "BRIGHT", "INVERT",
             "HDG-UP", "LANG", "DEMO", "TOUCH", "CAL", "WI-FI AP", "SETUP", "RETURN",
             "ON", "OFF", "MUTED", "CANCEL / BACK",
-            "Choose how to start:", "1. WI-FI HOTSPOT SETUP", "2. ON-DEVICE SETTINGS", "3. TRY DEMO MODE"
+            "Choose how to start:", "1. WI-FI HOTSPOT SETUP", "2. ON-DEVICE SETTINGS", "3. TRY DEMO MODE",
+            "MORE >", "< BACK", "FPS CAP", "CPU CLK", "LABELS", "TRAILS",
+            "SMOOTH", "ROTATE", "AUTO-BL", "SLEEP", "QUIET", "SD LOG"
         },
         // LANG_ES — Spanish
         {
@@ -110,7 +125,9 @@ inline const LangStrings& i18n(uint8_t lang) {
             "TEMA", "UNID", "FILTRO", "AUDIO", "BRILLO", "INVERT",
             "RUM-AR", "IDIOMA", "DEMO", "TACTIL", "CAL", "WI-FI AP", "CONFIG", "VOLVER",
             "SI", "NO", "MUDO", "CANCELAR / VOLVER",
-            "Elige como iniciar:", "1. CONFIG WI-FI AP", "2. AJUSTES PANTALLA", "3. MODO DEMO"
+            "Elige como iniciar:", "1. CONFIG WI-FI AP", "2. AJUSTES PANTALLA", "3. MODO DEMO",
+            "MAS >", "< VOLV", "FPS MAX", "CPU CLK", "ETIQUET", "ESTELAS",
+            "SUAVE", "ROTAR", "AUTO-BR", "REPOSO", "SILENC", "LOG SD"
         },
         // LANG_FR — French
         {
@@ -128,7 +145,9 @@ inline const LangStrings& i18n(uint8_t lang) {
             "THEME", "UNITES", "FILTRE", "AUDIO", "LUMIN", "INVERT",
             "CAP-HT", "LANGUE", "DEMO", "TACTIL", "CAL", "WI-FI AP", "CONFIG", "RETOUR",
             "OUI", "NON", "MUET", "ANNULER / RETOUR",
-            "Choisir le demarrage:", "1. HOTSPOT WI-FI", "2. REGLAGES ECRAN", "3. MODE DEMO"
+            "Choisir le demarrage:", "1. HOTSPOT WI-FI", "2. REGLAGES ECRAN", "3. MODE DEMO",
+            "PLUS >", "< RETR", "FPS MAX", "CPU CLK", "LABELS", "TRACES",
+            "FLUIDE", "ROTAT.", "AUTO-LU", "VEILLE", "CALME", "LOG SD"
         },
         // LANG_DE — German
         {
@@ -146,7 +165,9 @@ inline const LangStrings& i18n(uint8_t lang) {
             "THEMA", "EINH.", "FILTER", "TON", "HELL", "INVERT",
             "KURS-O", "SPR.", "DEMO", "TOUCH", "KAL", "WLAN AP", "SETUP", "ZURUCK",
             "AN", "AUS", "STUMM", "ABBRECHEN / ZURUCK",
-            "Startoption wahlen:", "1. WLAN HOTSPOT", "2. GERATE-MENUE", "3. DEMO MODUS"
+            "Startoption wahlen:", "1. WLAN HOTSPOT", "2. GERATE-MENUE", "3. DEMO MODUS",
+            "MEHR >", "< ZUR", "FPS MAX", "CPU CLK", "LABELS", "SPUREN",
+            "WEICH", "DREHEN", "AUTO-BL", "SCHLAF", "RUHE", "SD LOG"
         }
     };
     return TABLE[(lang < LANG_COUNT) ? lang : LANG_EN];

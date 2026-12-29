@@ -98,7 +98,7 @@ void load(AppSettings& s) {
 
     s.radiusNm = constrain(prefs.getUShort("radius", DEFAULT_RADIUS_NM), 5, 250);
     uint8_t src = prefs.getUChar("src", SOURCE_ADSB_FI);
-    s.sourceMode = (src <= SOURCE_CUSTOM_URL) ? src : SOURCE_ADSB_FI;
+    s.sourceMode = (src <= SOURCE_AIRPLANES_LIVE) ? src : SOURCE_ADSB_FI;
 
     strlcpy(s.customUrl, prefs.getString("url", "").c_str(), sizeof(s.customUrl));
     s.invertColors = prefs.getBool("invert", CYD_DEFAULT_INVERT != 0);
@@ -319,7 +319,7 @@ bool applyJson(AppSettings& s, const char* json) {
         if (isValidCoord(v, -180.0, 180.0)) s.homeLon = v;
     }
     if (doc["radiusNm"].is<int>())        s.radiusNm        = constrain(doc["radiusNm"].as<int>(), 5, 250);
-    if (doc["sourceMode"].is<int>())      s.sourceMode      = constrain(doc["sourceMode"].as<int>(), 0, 2);
+    if (doc["sourceMode"].is<int>())      s.sourceMode      = constrain(doc["sourceMode"].as<int>(), 0, 3);
     if (doc["customUrl"].is<const char*>()) {
         const char* u = doc["customUrl"].as<const char*>();
         if (u && (u[0] == '\0' || strncasecmp(u, "http://", 7) == 0 || strncasecmp(u, "https://", 8) == 0)) {

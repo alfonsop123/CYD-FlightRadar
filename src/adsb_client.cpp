@@ -225,22 +225,32 @@ void insertClosest(AircraftData* arr, uint16_t& count, const AircraftData& candi
     }
 }
 
-void buildRequestUrl(const AppSettings& s, bool useAdsbFiV3, char* outUrl, size_t outSize) {
-    outUrl[0] = '\0';
-    switch (s.sourceMode) {
-        case SOURCE_ADSB_LOL:
-            snprintf(outUrl, outSize, ADSB_LOL_URL_FMT, s.homeLat, s.homeLon, s.radiusNm);
-            break;
-        case SOURCE_CUSTOM_URL:
-            strlcpy(outUrl, s.customUrl, outSize);
-            break;
-        case SOURCE_ADSB_FI:
-        default:
-            snprintf(outUrl, outSize,
-                     useAdsbFiV3 ? ADSB_FI_V3_URL_FMT : ADSB_FI_URL_FMT,
-                     s.homeLat, s.homeLon, s.radiusNm);
-            break;
+struct FeedEndpoint {
+    const char* badge;
+    const char* fmt;
+    bool        isCustom;
+};
+
+int buildFailoverChain(const AppSettings& s, FeedEndpoint out[4]) {
+    if (s.sourceMode == SOURCE_CUSTOM_URL) {
+        out[0] = {"URL", s.customUrl, true};
+        return 1;
     }
+    const FeedEndpoint fi2 = {"FI",  ADSB_FI_URL_FMT,         false};
+    const FeedEndpoint fi3 = {"FI3", ADSB_FI_V3_URL_FMT,      false};
+    const FeedEndpoint apl = {"APL", ADSB_AIRPLANES_LIVE_FMT, false};
+    const FeedEndpoint lol = {"LOL", ADSB_LOL_URL_FMT,        false};
+
+    if (s.sourceMode == SOURCE_AIRPLANES_LIVE) {
+        out[0] = apl; out[1] = fi2; out[2] = lol; out[3] = fi3;
+        return 4;
+    }
+    if (s.sourceMode == SOURCE_ADSB_LOL) {
+        out[0] = lol; out[1] = apl; out[2] = fi2; out[3] = fi3;
+        return 4;
+    }
+    out[0] = fi2; out[1] = fi3; out[2] = apl; out[3] = lol;
+    return 4;
 }
 
 void buildFilterObject(JsonObject obj) {
@@ -424,6 +434,7 @@ void generateDemoSnapshot(const AppSettings& settings, uint32_t expectedEpoch) {
     s_workSnapshot.lastUpdateMs  = nowMs;
     s_workSnapshot.wifiRssi      = -52;
     s_workSnapshot.freeHeapBytes = ESP.getFreeHeap();
+    strlcpy(s_workSnapshot.activeFeed, "DEMO", sizeof(s_workSnapshot.activeFeed));
 
     commitSnapshot(s_workSnapshot, expectedEpoch);
 }
@@ -569,21 +580,30 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
     setStatusOnly(NET_CONNECTING, 0);
     uint32_t startMs = millis();
 
-    bool triedV3 = false;
+    FeedEndpoint chain[4];
+    int chainLen = buildFailoverChain(settings, chain);
+    const char* usedBadge = chain[0].badge;
+    bool allRateLimited = true;
     int httpCode = -1;
     HTTPClient http;
     WiFiClient plainClient;
     WiFiClientSecure secureClient;
     WiFiClient* activeClient = nullptr;
 
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < chainLen; ++attempt) {
         char url[CUSTOM_URL_MAX_LEN + 64];
-        buildRequestUrl(settings, triedV3, url, sizeof(url));
+        if (chain[attempt].isCustom) {
+            strlcpy(url, chain[attempt].fmt, sizeof(url));
+        } else {
+            snprintf(url, sizeof(url), chain[attempt].fmt,
+                     settings.homeLat, settings.homeLon, settings.radiusNm);
+        }
+        usedBadge = chain[attempt].badge;
 
         bool isHttps = (strncasecmp(url, "https://", 8) == 0);
         http.useHTTP10(true);
-        http.setConnectTimeout(8000);
-        http.setTimeout(10000);
+        http.setConnectTimeout(6500);
+        http.setTimeout(8500);
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
 
@@ -600,34 +620,36 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
         }
 
         if (!began) {
-            Serial.println("[adsb] http.begin() failed");
-            setStatusOnly(NET_HTTP_ERROR, -1);
-            return defaultWaitSec;
+            Serial.printf("[adsb] %s http.begin() failed\n", usedBadge);
+            allRateLimited = false;
+            continue;
         }
 
         http.addHeader("Accept", "application/json");
         httpCode = http.GET();
 
-        // Automatic adsb.fi v2 -> v3 fallback if v2 endpoint is retired
-        if (settings.sourceMode == SOURCE_ADSB_FI && !triedV3 && (httpCode == 404 || httpCode == 410)) {
-            Serial.printf("[adsb] adsb.fi v2 returned %d, retrying v3...\n", httpCode);
-            http.end();
-            triedV3 = true;
-            continue;
+        if (httpCode == HTTP_CODE_OK) {
+            allRateLimited = false;
+            if (attempt > 0) {
+                Serial.printf("[adsb] Failover succeeded via %s\n", usedBadge);
+            }
+            break;
         }
-        break;
-    }
 
-    if (httpCode == 429) {
-        Serial.println("[adsb] HTTP 429 rate limited; backing off 60s");
+        if (httpCode != 429) allRateLimited = false;
+        Serial.printf("[adsb] %s returned HTTP %d%s\n", usedBadge, httpCode,
+                      (attempt + 1 < chainLen) ? " -> failing over..." : "");
         http.end();
-        setStatusOnly(NET_RATE_LIMITED, 429);
-        return (defaultWaitSec > 60) ? defaultWaitSec : 60;
+        if (s_settingsEpoch != expectedEpoch) return 0;
     }
 
     if (httpCode != HTTP_CODE_OK) {
-        Serial.printf("[adsb] HTTP error: %d\n", httpCode);
-        http.end();
+        if (allRateLimited && httpCode == 429) {
+            Serial.println("[adsb] All feeds rate limited (429); backing off 60s");
+            setStatusOnly(NET_RATE_LIMITED, 429);
+            return (defaultWaitSec > 60) ? defaultWaitSec : 60;
+        }
+        Serial.printf("[adsb] All feeds failed (last HTTP %d)\n", httpCode);
         setStatusOnly(NET_HTTP_ERROR, static_cast<int16_t>(httpCode));
         return defaultWaitSec;
     }
@@ -793,11 +815,12 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
     s_workSnapshot.lastUpdateMs    = millis();
     s_workSnapshot.fetchDurationMs = millis() - startMs;
     s_workSnapshot.freeHeapBytes   = ESP.getFreeHeap();
+    strlcpy(s_workSnapshot.activeFeed, usedBadge, sizeof(s_workSnapshot.activeFeed));
 
     commitSnapshot(s_workSnapshot, expectedEpoch);
 
-    Serial.printf("[adsb] OK: %u/%u (mil:%u, %ums, rssi:%ddBm, heap:%uB)\n",
-                  kept, inRange, milCnt, s_workSnapshot.fetchDurationMs,
+    Serial.printf("[adsb] OK [%s]: %u/%u (mil:%u, %ums, rssi:%ddBm, heap:%uB)\n",
+                  usedBadge, kept, inRange, milCnt, s_workSnapshot.fetchDurationMs,
                   s_workSnapshot.wifiRssi, s_workSnapshot.freeHeapBytes);
     return defaultWaitSec;
 }

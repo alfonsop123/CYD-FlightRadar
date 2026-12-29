@@ -6,7 +6,7 @@
 // Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "1.8.0"
+#define APP_VERSION         "1.9.0"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
 #define MDNS_HOSTNAME       "cyd-flightradar"
@@ -148,6 +148,7 @@
 // Public unfiltered ADS-B API templates (no API key required)
 #define ADSB_FI_URL_FMT         "https://opendata.adsb.fi/api/v2/lat/%.4f/lon/%.4f/dist/%u"
 #define ADSB_FI_V3_URL_FMT      "https://opendata.adsb.fi/api/v3/lat/%.4f/lon/%.4f/dist/%u"
+#define ADSB_AIRPLANES_LIVE_FMT "https://api.airplanes.live/v2/point/%.4f/%.4f/%u"
 #define ADSB_LOL_URL_FMT        "https://api.adsb.lol/v2/lat/%.4f/lon/%.4f/dist/%u"
 #define ADSBDB_ROUTE_URL_FMT    "https://api.adsbdb.com/v0/callsign/%s"
 #define ADSBDB_AIRCRAFT_URL_FMT "https://api.adsbdb.com/v0/aircraft/%s"
@@ -204,9 +205,10 @@
 // Shared Enums & Data Structures
 // ---------------------------------------------------------------------------
 enum DataSourceMode : uint8_t {
-    SOURCE_ADSB_FI    = 0,
-    SOURCE_ADSB_LOL   = 1,
-    SOURCE_CUSTOM_URL = 2
+    SOURCE_ADSB_FI        = 0,
+    SOURCE_ADSB_LOL       = 1,
+    SOURCE_CUSTOM_URL     = 2,
+    SOURCE_AIRPLANES_LIVE = 3
 };
 
 enum DistanceUnit : uint8_t {
@@ -417,5 +419,6 @@ struct RadarSnapshot {
     uint32_t     lastUpdateMs;
     uint32_t     fetchDurationMs;
     uint32_t     freeHeapBytes;
+    char         activeFeed[6];
     RouteInfo    route;
 };

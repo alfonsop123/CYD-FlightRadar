@@ -15,6 +15,8 @@ constexpr int16_t TOP_Y   = 50;
 constexpr int16_t TILE_W  = (SCREEN_W - PAD_X * (COLS + 1)) / COLS;   // 98 px
 constexpr int16_t TILE_H  = (SCREEN_H - TOP_Y - PAD_Y * (ROWS + 1)) / ROWS;  // 41 px
 
+uint8_t s_page = 0;  // 0 = Display & Everyday, 1 = Performance, Power & System
+
 int16_t tileX(int c) { return PAD_X + c * (TILE_W + PAD_X); }
 int16_t tileY(int r) { return TOP_Y + PAD_Y + r * (TILE_H + PAD_Y); }
 
@@ -37,6 +39,18 @@ const char* shortLang(uint8_t lang) {
         case LANG_FR: return "FR";
         case LANG_DE: return "DE";
         default:      return "EN";
+    }
+}
+
+const char* shortLabelFmt(uint8_t fmt) {
+    switch (fmt) {
+        case LBL_CALLSIGN_ALT:     return "CS+ALT";
+        case LBL_ALT_SPD:          return "ALT+SP";
+        case LBL_CALLSIGN_SPD:     return "CS+SPD";
+        case LBL_TYPE_ALT:         return "TYP+A";
+        case LBL_CALLSIGN_ALT_SPD: return "ALL";
+        case LBL_CALLSIGN:
+        default:                   return "CS";
     }
 }
 
@@ -117,7 +131,9 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
     tft.drawFastHLine(0, TOP_Y - 2, SCREEN_W, pal.gridOuter);
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(pal.sweepLead, hdrBg);
-    tft.drawString(L.settingsTitle, 8, 5, 2);
+    char hdrTitle[36];
+    snprintf(hdrTitle, sizeof(hdrTitle), "%s %u/2", L.settingsTitle, static_cast<unsigned>(s_page + 1));
+    tft.drawString(hdrTitle, 8, 5, 2);
 
     tft.setTextDatum(TR_DATUM);
     char perf[40];
@@ -141,33 +157,60 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
     }
     tft.drawString(netLine, 8, 28, 1);
 
-    // Row 0: Theme (live preview!), Units, Filter
-    drawTile(tft, 0, 0, L.tileTheme, shortTheme(settings.theme, L), pal.sweepLead, pal.sweepLead, tileBg);
-    drawTile(tft, 1, 0, L.tileUnits, settings.units == UNIT_KM ? "KM" : "NM", pal.gridOuter, textMain, tileBg);
-    drawTile(tft, 2, 0, L.tileFilter, shortFilter(settings.altFilter, L), pal.gridOuter, pal.proxRing, tileBg);
+    if (s_page == 0) {
+        // PAGE 1/2: Everyday & Display Controls
+        drawTile(tft, 0, 0, L.tileTheme, shortTheme(settings.theme, L), pal.sweepLead, pal.sweepLead, tileBg);
+        drawTile(tft, 1, 0, L.tileUnits, settings.units == UNIT_KM ? "KM" : "NM", pal.gridOuter, textMain, tileBg);
+        drawTile(tft, 2, 0, L.tileFilter, shortFilter(settings.altFilter, L), pal.gridOuter, pal.proxRing, tileBg);
 
-    // Row 1: Audio, Brightness (perceptual steps), Invert
-    bool soundOn = settings.audioEnabled && !tempMuted;
-    drawTile(tft, 0, 1, L.tileAudio, soundOn ? L.onTxt : L.mutedTxt,
-             soundOn ? pal.sweepLead : pal.gridOuter, soundOn ? pal.sweepLead : COL_WARN, tileBg);
+        bool soundOn = settings.audioEnabled && !tempMuted;
+        drawTile(tft, 0, 1, L.tileAudio, soundOn ? L.onTxt : L.mutedTxt,
+                 soundOn ? pal.sweepLead : pal.gridOuter, soundOn ? pal.sweepLead : COL_WARN, tileBg);
 
-    char brVal[12];
-    int pct = (static_cast<int>(settings.brightness) * 100) / 255;
-    snprintf(brVal, sizeof(brVal), "%d%%", pct);
-    drawTile(tft, 1, 1, L.tileBright, brVal, pal.gridOuter, textMain, tileBg);
-    drawTile(tft, 2, 1, L.tileInvert, settings.invertColors ? L.onTxt : L.offTxt,
-             settings.invertColors ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
+        char brVal[12];
+        int pct = (static_cast<int>(settings.brightness) * 100) / 255;
+        snprintf(brVal, sizeof(brVal), "%d%%", pct);
+        drawTile(tft, 1, 1, L.tileBright, brVal, pal.gridOuter, textMain, tileBg);
+        drawTile(tft, 2, 1, L.tileInvert, settings.invertColors ? L.onTxt : L.offTxt,
+                 settings.invertColors ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
 
-    // Row 2: Heading-Up, Language (now translates EVERY label!), Demo
-    drawTile(tft, 0, 2, L.tileHdgUp, settings.headingUp ? L.onTxt : L.offTxt, pal.gridOuter, textMain, tileBg);
-    drawTile(tft, 1, 2, L.tileLang, shortLang(settings.language), pal.sweepLead, textMain, tileBg);
-    drawTile(tft, 2, 2, L.tileDemo, settings.demoMode ? L.onTxt : L.offTxt,
-             settings.demoMode ? COL_WARN : pal.gridOuter, settings.demoMode ? COL_WARN : textMain, tileBg);
+        drawTile(tft, 0, 2, L.tileHdgUp, settings.headingUp ? L.onTxt : L.offTxt, pal.gridOuter, textMain, tileBg);
+        drawTile(tft, 1, 2, L.tileLang, shortLang(settings.language), pal.sweepLead, textMain, tileBg);
+        drawTile(tft, 2, 2, L.tileDemo, settings.demoMode ? L.onTxt : L.offTxt,
+                 settings.demoMode ? COL_WARN : pal.gridOuter, settings.demoMode ? COL_WARN : textMain, tileBg);
 
-    // Row 3: Touch Cal, Wi-Fi AP Setup, Return
-    drawTile(tft, 0, 3, L.tileTouch, L.tileCal, pal.gridOuter, pal.gridLabel, tileBg);
-    drawTile(tft, 1, 3, L.tileWifiAp, L.tileSetup, pal.proxRing, pal.proxRing, tileBg);
-    drawTile(tft, 2, 3, L.tileReturn, L.radar, pal.sweepLead, pal.sweepLead, retBg);
+        drawTile(tft, 0, 3, "PAGE 2", L.tileMore, pal.sweepLead, pal.sweepLead, tileBg);
+        drawTile(tft, 1, 3, L.tileWifiAp, L.tileSetup, pal.proxRing, pal.proxRing, tileBg);
+        drawTile(tft, 2, 3, L.tileReturn, L.radar, pal.sweepLead, pal.sweepLead, retBg);
+    } else {
+        // PAGE 2/2: Performance, Power, Alerts & Tools
+        char vBuf[16];
+        snprintf(vBuf, sizeof(vBuf), "%u", settings.fpsCap);
+        drawTile(tft, 0, 0, L.tileFps, vBuf, pal.sweepLead, pal.sweepLead, tileBg);
+        snprintf(vBuf, sizeof(vBuf), "%uMHz", settings.cpuMhz);
+        drawTile(tft, 1, 0, L.tileCpu, vBuf, pal.sweepLead, textMain, tileBg);
+        drawTile(tft, 2, 0, L.tileLabels, shortLabelFmt(settings.labelFormat), pal.gridOuter, pal.proxRing, tileBg);
+
+        drawTile(tft, 0, 1, L.tileTrails, settings.showTrails ? L.onTxt : L.offTxt,
+                 settings.showTrails ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
+        drawTile(tft, 1, 1, L.tileSmooth, settings.smoothMotion ? L.onTxt : L.offTxt,
+                 settings.smoothMotion ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
+        drawTile(tft, 2, 1, L.tileRotate, settings.rotation == ROT_LANDSCAPE_LEFT ? "USB-L" : "USB-R",
+                 pal.gridOuter, textMain, tileBg);
+
+        drawTile(tft, 0, 2, L.tileAutoBl, settings.autoBrightness ? L.onTxt : L.offTxt,
+                 settings.autoBrightness ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
+        if (settings.sleepTimeoutMin == 0) strlcpy(vBuf, L.offTxt, sizeof(vBuf));
+        else snprintf(vBuf, sizeof(vBuf), "%um", settings.sleepTimeoutMin);
+        drawTile(tft, 1, 2, L.tileSleep, vBuf, pal.gridOuter, textMain, tileBg);
+        drawTile(tft, 2, 2, L.tileQuiet, settings.quietEnabled ? L.onTxt : L.offTxt,
+                 settings.quietEnabled ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
+
+        drawTile(tft, 0, 3, L.tileSdLog, settings.sdLogEnabled ? L.onTxt : L.offTxt,
+                 settings.sdLogEnabled ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
+        drawTile(tft, 1, 3, L.tileTouch, L.tileCal, pal.proxRing, pal.gridLabel, tileBg);
+        drawTile(tft, 2, 3, "PAGE 1", L.tileBack, pal.sweepLead, pal.sweepLead, retBg);
+    }
 }
 
 MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMuted, TFT_eSPI& tft) {
@@ -194,62 +237,129 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
     if (hitCol < 0 || hitRow < 0) return MENU_NONE;
 
     int idx = hitRow * COLS + hitCol;
-    switch (idx) {
-        case 0: // THEME (instant live preview!)
-            settings.theme = static_cast<uint8_t>((settings.theme + 1) % THEME_COUNT);
-            draw(tft, settings, tempMuted);
-            return MENU_CHANGED_DISPLAY;
-        case 1: // UNITS
-            settings.units = (settings.units == UNIT_KM) ? UNIT_NM : UNIT_KM;
-            draw(tft, settings, tempMuted);
-            return MENU_CHANGED_DISPLAY;
-        case 2: // FILTER
-            settings.altFilter = static_cast<uint8_t>((settings.altFilter + 1) % FILTER_COUNT);
-            draw(tft, settings, tempMuted);
-            return MENU_CHANGED_FEED;
-        case 3: // AUDIO
-            if (!settings.audioEnabled) {
-                settings.audioEnabled = true;
-                tempMuted = false;
+    if (s_page == 0) {
+        switch (idx) {
+            case 0: // THEME (instant live preview!)
+                settings.theme = static_cast<uint8_t>((settings.theme + 1) % THEME_COUNT);
                 draw(tft, settings, tempMuted);
-                return MENU_AUDIO_TEST;
-            }
-            tempMuted = !tempMuted;
-            draw(tft, settings, tempMuted);
-            return tempMuted ? MENU_NONE : MENU_AUDIO_TEST;
-        case 4: // BRIGHTNESS (perceptual curve: 10% -> 27% -> 57% -> 100%)
-            if (settings.brightness < 50)       settings.brightness = 70;
-            else if (settings.brightness < 110) settings.brightness = 145;
-            else if (settings.brightness < 210) settings.brightness = 255;
-            else                                settings.brightness = 25;
-            settings.autoBrightness = false;
-            draw(tft, settings, tempMuted);
-            return MENU_CHANGED_DISPLAY;
-        case 5: // INVERT
-            settings.invertColors = !settings.invertColors;
-            tft.invertDisplay(settings.invertColors);
-            draw(tft, settings, tempMuted);
-            return MENU_CHANGED_DISPLAY;
-        case 6: // HEADING-UP
-            settings.headingUp = !settings.headingUp;
-            draw(tft, settings, tempMuted);
-            return MENU_CHANGED_FEED;
-        case 7: // LANGUAGE (translates entire Settings screen immediately!)
-            settings.language = static_cast<uint8_t>((settings.language + 1) % LANG_COUNT);
-            draw(tft, settings, tempMuted);
-            return MENU_CHANGED_DISPLAY;
-        case 8: // DEMO
-            settings.demoMode = !settings.demoMode;
-            draw(tft, settings, tempMuted);
-            return MENU_CHANGED_FEED;
-        case 9: // TOUCH CAL
-            return MENU_CALIBRATE;
-        case 10: // LAUNCH AP PORTAL
-            return MENU_LAUNCH_AP;
-        case 11: // BACK TO RADAR
-            return MENU_CLOSE;
-        default:
-            return MENU_NONE;
+                return MENU_CHANGED_DISPLAY;
+            case 1: // UNITS
+                settings.units = (settings.units == UNIT_KM) ? UNIT_NM : UNIT_KM;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 2: // FILTER
+                settings.altFilter = static_cast<uint8_t>((settings.altFilter + 1) % FILTER_COUNT);
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_FEED;
+            case 3: // AUDIO
+                if (!settings.audioEnabled) {
+                    settings.audioEnabled = true;
+                    tempMuted = false;
+                    draw(tft, settings, tempMuted);
+                    return MENU_AUDIO_TEST;
+                }
+                tempMuted = !tempMuted;
+                draw(tft, settings, tempMuted);
+                return tempMuted ? MENU_NONE : MENU_AUDIO_TEST;
+            case 4: // BRIGHTNESS (perceptual curve: 10% -> 27% -> 57% -> 100%)
+                if (settings.brightness < 50)       settings.brightness = 70;
+                else if (settings.brightness < 110) settings.brightness = 145;
+                else if (settings.brightness < 210) settings.brightness = 255;
+                else                                settings.brightness = 25;
+                settings.autoBrightness = false;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 5: // INVERT
+                settings.invertColors = !settings.invertColors;
+                tft.invertDisplay(settings.invertColors);
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 6: // HEADING-UP
+                settings.headingUp = !settings.headingUp;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_FEED;
+            case 7: // LANGUAGE (translates entire Settings screen immediately!)
+                settings.language = static_cast<uint8_t>((settings.language + 1) % LANG_COUNT);
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 8: // DEMO
+                settings.demoMode = !settings.demoMode;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_FEED;
+            case 9: // MORE -> Page 2/2
+                s_page = 1;
+                draw(tft, settings, tempMuted);
+                return MENU_NONE;
+            case 10: // LAUNCH AP PORTAL
+                s_page = 0;
+                return MENU_LAUNCH_AP;
+            case 11: // BACK TO RADAR
+                s_page = 0;
+                return MENU_CLOSE;
+            default:
+                return MENU_NONE;
+        }
+    } else {
+        switch (idx) {
+            case 0: // FPS CAP
+                if (settings.fpsCap <= 15)      settings.fpsCap = 24;
+                else if (settings.fpsCap <= 24) settings.fpsCap = 30;
+                else if (settings.fpsCap <= 30) settings.fpsCap = 45;
+                else                            settings.fpsCap = 15;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 1: // CPU CLK (80 -> 160 -> 240 MHz)
+                if (settings.cpuMhz <= 80)       settings.cpuMhz = 160;
+                else if (settings.cpuMhz <= 160) settings.cpuMhz = 240;
+                else                             settings.cpuMhz = 80;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 2: // LABEL FORMAT
+                settings.labelFormat = static_cast<uint8_t>((settings.labelFormat + 1) % LBL_FORMAT_COUNT);
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 3: // TRAILS
+                settings.showTrails = !settings.showTrails;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 4: // SMOOTH MOTION
+                settings.smoothMotion = !settings.smoothMotion;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 5: // ROTATION
+                settings.rotation = (settings.rotation == ROT_LANDSCAPE_LEFT) ? ROT_LANDSCAPE_RIGHT : ROT_LANDSCAPE_LEFT;
+                tft.setRotation(settings.rotation);
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 6: // AUTO-BRIGHTNESS (LDR)
+                settings.autoBrightness = !settings.autoBrightness;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 7: // SCREEN AUTO-SLEEP (OFF -> 5m -> 15m -> 30m)
+                if (settings.sleepTimeoutMin == 0)       settings.sleepTimeoutMin = 5;
+                else if (settings.sleepTimeoutMin <= 5)  settings.sleepTimeoutMin = 15;
+                else if (settings.sleepTimeoutMin <= 15) settings.sleepTimeoutMin = 30;
+                else                                     settings.sleepTimeoutMin = 0;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 8: // QUIET HOURS
+                settings.quietEnabled = !settings.quietEnabled;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 9: // SD LOGGING
+                settings.sdLogEnabled = !settings.sdLogEnabled;
+                draw(tft, settings, tempMuted);
+                return MENU_CHANGED_DISPLAY;
+            case 10: // TOUCH CAL
+                s_page = 0;
+                return MENU_CALIBRATE;
+            case 11: // BACK -> Page 1/2
+                s_page = 0;
+                draw(tft, settings, tempMuted);
+                return MENU_NONE;
+            default:
+                return MENU_NONE;
+        }
     }
 }
 

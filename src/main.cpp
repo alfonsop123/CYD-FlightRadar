@@ -489,8 +489,10 @@ void loop() {
                 switch (ma) {
                     case MENU_CHANGED_DISPLAY:
                         SettingsStore::save(g_settings);
-                        applyBacklightImmediate(g_settings.brightness);
-                        g_ui.applyDisplaySettings(g_settings);
+                        applyTouchAndDisplay();
+                        if (quietActive && g_settings.quietNightTheme) {
+                            g_ui.setActiveTheme(THEME_NIGHT);
+                        }
                         break;
                     case MENU_CHANGED_FEED:
                         SettingsStore::save(g_settings);

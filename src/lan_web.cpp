@@ -89,18 +89,20 @@ h1{margin:0;font-size:1.35rem;color:#fff}h2{margin:0 0 6px;font-size:1rem;color:
 .pane{display:none}.pane.active{display:block}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:12px}
 .hint{margin:0 0 10px;font-size:.82rem;color:var(--mu)}
-label{display:block;font-size:.81rem;color:var(--mu);margin:8px 0 3px}
-input[type=text],input[type=password],input[type=number],select{width:100%;padding:8px 10px;background:#07120b;border:1px solid var(--bd);border-radius:7px;color:#fff;font-size:.9rem}
-input[type=range]{width:100%}
-.searchbar{display:flex;gap:6px}.searchbar input{flex:1}
+.tip{display:block;font-size:.73rem;color:var(--mu);margin:1px 0 6px}
+label{display:block;font-size:.83rem;color:var(--mu);margin:9px 0 3px;font-weight:500}
+input[type=text],input[type=password],input[type=number],select{width:100%;min-height:40px;padding:8px 10px;background:#07120b;border:1px solid var(--bd);border-radius:8px;color:#fff;font-size:16px}
+@media(min-width:700px){input[type=text],input[type=password],input[type=number],select{font-size:.9rem;min-height:36px}}
+input[type=range]{width:100%;min-height:28px}
+.searchbar{display:flex;gap:6px;flex-wrap:wrap}.searchbar input{flex:1;min-width:180px}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .radarWrap{display:grid;grid-template-columns:minmax(260px,330px) 1fr;gap:14px;align-items:start}
 @media(max-width:680px){.radarWrap{grid-template-columns:1fr}}
 canvas{width:100%;max-width:330px;aspect-ratio:1/1;background:#000;border:1px solid var(--bd);border-radius:12px;display:block;margin:0 auto;cursor:crosshair}
-.chk{display:flex;align-items:center;gap:8px;margin:6px 0;color:var(--tx);font-size:.89rem;cursor:pointer}
-.chk input{width:16px;height:16px;accent-color:var(--ac)}
+.chk{display:flex;align-items:center;gap:10px;margin:8px 0;color:var(--tx);font-size:.92rem;cursor:pointer;min-height:30px}
+.chk input{width:19px;height:19px;accent-color:var(--ac);flex-shrink:0}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
-button,.btn{background:#166534;color:#fff;border:1px solid var(--bd);padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.86rem;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+button,.btn{background:#166534;color:#fff;border:1px solid var(--bd);min-height:38px;padding:8px 13px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.88rem;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
 button.sec{background:#18291f}button.warn{background:#7c4a03;border-color:#b45309}button.del{background:#5f1a1a}button:hover{filter:brightness(1.12)}
 .swatches{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .sw{padding:6px 10px;border-radius:7px;border:1px solid var(--bd);background:#08140c;color:#fff;cursor:pointer;font-size:.8rem}
@@ -188,7 +190,8 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
     </div>
 
     <div class="card">
-      <h2>Set Home Location by Address</h2>
+      <h2>Set Home Location &amp; Range</h2>
+      <p class="hint">Step 1: Search your city, ZIP, or address below (no typing coordinates needed!). Step 2: Tap <b>Save All Settings</b> at the bottom.</p>
       <div class="searchbar">
         <input id="geoQ" type="text" placeholder="City, street address, ZIP, or airport">
         <button onclick="findAddr()">Find Coords</button>
@@ -197,10 +200,22 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
       <div class="grid2">
         <div><label>Home Latitude</label><input id="homeLat" type="number" step="0.0001"></div>
         <div><label>Home Longitude</label><input id="homeLon" type="number" step="0.0001"></div>
-        <div><label>Radar Range (nm, 5-250)</label><input id="radiusNm" type="number" min="5" max="250"></div>
-        <div><label>Units</label><select id="units"><option value="0">nm / kt</option><option value="1">km / km/h</option></select></div>
+        <div>
+          <label>Radar Range (nm, 5-250)</label>
+          <input id="radiusNm" type="number" min="5" max="250">
+          <div class="chips">
+            <span class="chip" onclick="$('radiusNm').value=10">10</span>
+            <span class="chip" onclick="$('radiusNm').value=25">25</span>
+            <span class="chip" onclick="$('radiusNm').value=50">50</span>
+            <span class="chip" onclick="$('radiusNm').value=100">100</span>
+            <span class="chip" onclick="$('radiusNm').value=150">150</span>
+            <span class="chip" onclick="$('radiusNm').value=250">250</span>
+          </div>
+        </div>
+        <div><label>Units</label><select id="units"><option value="0">Nautical miles / knots</option><option value="1">Kilometers / km/h</option></select></div>
       </div>
       <label class="chk"><input id="demoMode" type="checkbox">Demo Mode (simulated flights for testing)</label>
+      <span class="tip">Turn this off once your location is saved to see live planes overhead.</span>
     </div>
   </section>
 
@@ -244,12 +259,13 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
       <label>Brightness: <b id="brVal">220</b>/255</label><input id="brightness" type="range" min="20" max="255" oninput="brVal.textContent=this.value">
       <div class="grid2">
         <label class="chk"><input id="invertColors" type="checkbox">Invert colors (ST7789/2USB)</label>
-        <label class="chk"><input id="autoBrightness" type="checkbox">Auto-brightness (LDR GPIO 34)</label>
+        <label class="chk"><input id="autoBrightness" type="checkbox">Auto-brightness (light sensor)</label>
         <label class="chk"><input id="showTrails" type="checkbox">Breadcrumb trails</label>
         <label class="chk"><input id="smoothMotion" type="checkbox">Smooth glide motion</label>
         <label class="chk"><input id="headingUp" type="checkbox">Heading-up mode</label>
         <label class="chk"><input id="routeLookup" type="checkbox">Route/model lookup (adsbdb.com)</label>
       </div>
+      <span class="tip">Toggle <b>Invert colors</b> if white looks black or colors look reversed. <b>Heading-up</b> rotates the map so a locked plane points straight up.</span>
     </div>
 
     <div class="card">
@@ -265,7 +281,11 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
 
     <div class="card">
       <h2>Nearest Airport Markers (max 3)</h2>
-      <div class="row" style="margin:0 0 8px"><button onclick="findNearestAirports()">Auto-Find 3 Nearest Airports</button></div>
+      <p class="hint">Shows airport diamonds &amp; codes on both the CYD screen and the live browser radar above. Works right after searching your address (even before saving!).</p>
+      <div class="row" style="margin:0 0 8px">
+        <button type="button" onclick="findNearestAirports()">Auto-Find 3 Nearest Airports</button>
+        <button type="button" class="sec" onclick="$('airportsStr').value='';$('aptRes').textContent='Cleared — tap Save All Settings.'">Clear</button>
+      </div>
       <div id="aptRes"></div>
       <label>Airport Markers (<code>CODE:lat,lon;...</code>)</label>
       <input id="airportsStr" type="text" placeholder="EGLL:51.4700,-0.4543;EGKK:51.1537,-0.1821">
@@ -333,12 +353,18 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
     </div>
 
     <div class="card">
-      <h2>Data Source</h2>
+      <h2>Data Source (Auto-Failover Enabled!)</h2>
+      <p class="hint">Public feeds automatically fail over across <b>adsb.fi</b>, <b>Airplanes.live</b>, and <b>adsb.lol</b> if one is down or rate-limited.</p>
       <div class="grid2">
-        <div><label>Feed</label><select id="sourceMode"><option value="0">adsb.fi v2 (default, v3 fallback)</option><option value="1">adsb.lol v2 (500/day anon)</option><option value="2">Custom JSON URL</option></select></div>
+        <div><label>Preferred Feed</label><select id="sourceMode">
+          <option value="0">adsb.fi v2 (default, auto-failover)</option>
+          <option value="3">Airplanes.live v2 (auto-failover)</option>
+          <option value="1">adsb.lol v2 (auto-failover)</option>
+          <option value="2">Custom aircraft.json URL (no failover)</option>
+        </select></div>
         <div><label>Refresh Interval (sec)</label><input id="pollIntervalSec" type="number" min="5" max="600"></div>
       </div>
-      <label>Custom aircraft.json URL</label><input id="customUrl" type="text" placeholder="http://tar1090.local:8080/data/aircraft.json">
+      <label>Custom aircraft.json URL (optional)</label><input id="customUrl" type="text" placeholder="http://tar1090.local:8080/data/aircraft.json">
     </div>
 
     <div class="card">
@@ -400,11 +426,25 @@ async function findAddr(){
   $('geoRes').textContent='Found: '+d.name+' ('+d.lat.toFixed(4)+', '+d.lon.toFixed(4)+')';
 }
 async function findNearestAirports(){
-  $('aptRes').textContent='Searching nearby airports...';
-  const r=await fetch('/api/airports/nearest');const d=await r.json();
-  if(!d.ok||!d.airports.length){$('aptRes').textContent='No airports found nearby (check Home Lat/Lon & Save first).';return;}
-  $('airportsStr').value=d.airports.map(a=>a.code+':'+a.lat.toFixed(4)+','+a.lon.toFixed(4)).join(';');
-  $('aptRes').textContent='Found: '+d.airports.map(a=>a.code+' ('+a.dist.toFixed(1)+'nm)').join(', ')+' — click Save!';
+  const lat=parseFloat($('homeLat').value),lon=parseFloat($('homeLon').value);
+  if(!Number.isFinite(lat)||!Number.isFinite(lon)||(Math.abs(lat)<0.001&&Math.abs(lon)<0.001)){
+    $('aptRes').textContent='Please set your Home Latitude/Longitude (or use Find Coords on Tab 1) first.';
+    return;
+  }
+  $('aptRes').textContent='Searching nearby airports (Overpass + mirror + Nominatim)...';
+  try{
+    const r=await fetch(`/api/airports/nearest?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+    const d=await r.json();
+    if(!d.ok||!d.airports||!d.airports.length){
+      $('aptRes').textContent=d.error||'No airports found nearby — try again in a few seconds.';
+      return;
+    }
+    const str=d.airports.map(a=>a.code+':'+a.lat.toFixed(4)+','+a.lon.toFixed(4)).join(';');
+    $('airportsStr').value=str;
+    lastStatus.airportsStr=str;lastStatus.homeLat=lat;lastStatus.homeLon=lon;
+    $('aptRes').textContent='Found via '+(d.source||'OSM')+': '+d.airports.map(a=>a.code+' ('+a.dist.toFixed(1)+'nm)').join(', ')+' — tap Save All Settings!';
+    toast('Airports added — tap Save!');
+  }catch(e){$('aptRes').textContent='Network error while searching airports.';}
 }
 async function loadCfg(){
   const c=await (await fetch('/api/config')).json();
@@ -482,6 +522,21 @@ function drawRadar(){
   ctx.fillStyle=pal[2];ctx.font='11px monospace';ctx.textAlign='center';
   ctx.fillText('N',C,12);ctx.fillText('S',C,W-5);ctx.fillText('W',9,C+4);ctx.fillText('E',W-9,C+4);
   const radNm=Math.max(1,lastStatus.radiusNm||25),fmt=lastStatus.labelFormat||0;
+  // Draw added airport markers right on the browser radar canvas!
+  const aptStr=(lastStatus.airportsStr||'').trim(),hLat=Number(lastStatus.homeLat||0),hLon=Number(lastStatus.homeLon||0);
+  if(aptStr&&(Math.abs(hLat)>0.001||Math.abs(hLon)>0.001)){
+    aptStr.split(/[;\n]/).slice(0,3).forEach(ent=>{
+      const m=ent.trim().match(/^([A-Za-z0-9]+)\s*:\s*([-\d.]+)\s*,\s*([-\d.]+)/);if(!m)return;
+      const aLat=parseFloat(m[2]),aLon=parseFloat(m[3]);
+      const dLat=(aLat-hLat)*Math.PI/180,dLon=(aLon-hLon)*Math.PI/180,avg=(aLat+hLat)*0.5*Math.PI/180;
+      const nNm=dLat*3440.065,eNm=dLon*Math.cos(avg)*3440.065,dist=Math.hypot(eNm,nNm);
+      if(dist>radNm)return;
+      const px=C+(eNm/radNm)*R,py=C-(nNm/radNm)*R;
+      ctx.strokeStyle='#ffffff';ctx.lineWidth=1.2;ctx.beginPath();
+      ctx.moveTo(px,py-4);ctx.lineTo(px+4,py);ctx.lineTo(px,py+4);ctx.lineTo(px-4,py);ctx.closePath();ctx.stroke();
+      ctx.fillStyle='#ffffff';ctx.textAlign='left';ctx.font='9px monospace';ctx.fillText(m[1].toUpperCase(),px+6,py+3);
+    });
+  }
   (lastStatus.aircraft||[]).forEach(a=>{
     const br=a.brg*Math.PI/180,px=C+Math.sin(br)*(Math.min(a.d,radNm)/radNm)*R,py=C-Math.cos(br)*(Math.min(a.d,radNm)/radNm)*R;
     a._px=px;a._py=py;const hr=a.hdg*Math.PI/180;ctx.save();ctx.translate(px,py);ctx.rotate(hr);
@@ -500,7 +555,7 @@ async function loadStatus(){
   try{
     const s=await (await fetch('/api/status')).json();lastStatus=s;
     $('ver').textContent='v'+s.version+' '+s.variant;
-    $('stat').textContent=`Wi-Fi: ${s.ip} (${s.rssi} dBm) | ${s.cpuMhz||240}MHz | ${s.fps.toFixed(1)}/${s.fpsCap||30} FPS | Heap ${Math.round(s.freeHeap/1024)} KB | SD ${s.sdMounted?'OK':'--'} | ${s.muted?'MUTED':'SND'} | OTA: ${s.otaStatus}`;
+    $('stat').textContent=`Wi-Fi: ${s.ip} (${s.rssi} dBm) | Feed: ${s.activeFeed||'--'} | ${s.cpuMhz||240}MHz | ${s.fps.toFixed(1)}/${s.fpsCap||30} FPS | Heap ${Math.round(s.freeHeap/1024)} KB | SD ${s.sdMounted?'OK':'--'} | ${s.muted?'MUTED':'SND'} | OTA: ${s.otaStatus}`;
     $('muteBtn').textContent=s.muted?'Unmute Speaker':'Mute Speaker';$('acCnt').textContent=s.aircraftCount;
     const air=(s.aircraft||[]).filter(a=>!a.gnd);
     $('kTot').textContent=s.aircraftCount;$('kAir').textContent=air.length;$('kMil').textContent=s.milCount||0;$('kWtc').textContent=s.watchCount||0;
@@ -600,94 +655,155 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         s_server.send(200, "application/json", resp);
     });
 
-    // Automatic 3 nearest airports lookup via OpenStreetMap Overpass API (keyless!)
+    // Automatic 3 nearest airports lookup:
+    // Accepts ?lat=&lon= directly (works BEFORE saving!), with 3-tier failover:
+    //   1. overpass-api.de  ->  2. overpass.kumi.systems  ->  3. nominatim.openstreetmap.org
     s_server.on("/api/airports/nearest", HTTP_GET, [&settings]() {
-        if (!SettingsStore::hasValidLocation(settings) || WiFi.status() != WL_CONNECTED) {
-            s_server.send(400, "application/json", "{\"ok\":false,\"airports\":[]}");
+        double hLat = settings.homeLat;
+        double hLon = settings.homeLon;
+        if (s_server.hasArg("lat") && s_server.hasArg("lon")) {
+            double qLat = strtod(s_server.arg("lat").c_str(), nullptr);
+            double qLon = strtod(s_server.arg("lon").c_str(), nullptr);
+            if (std::isfinite(qLat) && std::isfinite(qLon) &&
+                qLat >= -90.0 && qLat <= 90.0 && qLon >= -180.0 && qLon <= 180.0) {
+                hLat = qLat;
+                hLon = qLon;
+            }
+        }
+        if ((fabs(hLat) < 0.0001 && fabs(hLon) < 0.0001) || WiFi.status() != WL_CONNECTED) {
+            s_server.send(400, "application/json",
+                          "{\"ok\":false,\"error\":\"Set Home Latitude & Longitude first\",\"airports\":[]}");
             return;
         }
-
-        char query[220];
-        snprintf(query, sizeof(query),
-                 "[out:json][timeout:10];(node[\"aeroway\"=\"aerodrome\"][\"iata\"](around:180000,%.4f,%.4f);"
-                 "way[\"aeroway\"=\"aerodrome\"][\"iata\"](around:180000,%.4f,%.4f););out center 20;",
-                 settings.homeLat, settings.homeLon, settings.homeLat, settings.homeLon);
 
         PauseAdsbGuard guard;
-        WiFiClientSecure client;
-        client.setInsecure();
-        client.setTimeout(10);
-
-        HTTPClient http;
-        http.useHTTP10(true);
-        http.setConnectTimeout(7000);
-        http.setTimeout(10000);
-        http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
-
-        if (!http.begin(client, "https://overpass-api.de/api/interpreter")) {
-            s_server.send(502, "application/json", "{\"ok\":false,\"airports\":[]}");
-            return;
-        }
-        http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-        int code = http.POST("data=" + urlEncode(query));
-        if (code != HTTP_CODE_OK) {
-            http.end();
-            s_server.send(502, "application/json", "{\"ok\":false,\"airports\":[]}");
-            return;
-        }
-
-        JsonDocument filter;
-        filter["elements"][0]["lat"]          = true;
-        filter["elements"][0]["lon"]          = true;
-        filter["elements"][0]["center"]["lat"] = true;
-        filter["elements"][0]["center"]["lon"] = true;
-        filter["elements"][0]["tags"]["iata"]  = true;
-        filter["elements"][0]["tags"]["icao"]  = true;
-
-        JsonDocument doc;
-        DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
-        http.end();
-
-        if (err) {
-            s_server.send(502, "application/json", "{\"ok\":false,\"airports\":[]}");
-            return;
-        }
 
         struct FoundApt { char code[6]; double lat; double lon; float dist; };
         FoundApt top[3];
         memset(top, 0, sizeof(top));
         int foundCnt = 0;
+        const char* usedSource = "";
 
-        for (JsonObject el : doc["elements"].as<JsonArray>()) {
-            const char* codeStr = el["tags"]["icao"] | (el["tags"]["iata"] | "");
-            if (!codeStr || codeStr[0] == '\0') continue;
-            double lat = el["lat"].is<double>() ? el["lat"].as<double>() : (el["center"]["lat"] | 0.0);
-            double lon = el["lon"].is<double>() ? el["lon"].as<double>() : (el["center"]["lon"] | 0.0);
-            if (fabs(lat) < 0.001 && fabs(lon) < 0.001) continue;
-
-            float d = quickDistNm(settings.homeLat, settings.homeLon, lat, lon);
-            bool dup = false;
-            for (int i = 0; i < foundCnt; ++i) {
-                if (strcmp(top[i].code, codeStr) == 0) { dup = true; break; }
+        auto insertApt = [&](const char* rawCode, double lat, double lon) {
+            if (!rawCode || rawCode[0] == '\0') return;
+            if (!std::isfinite(lat) || !std::isfinite(lon) || (fabs(lat) < 0.001 && fabs(lon) < 0.001)) return;
+            char code[6];
+            strlcpy(code, rawCode, sizeof(code));
+            for (char* p = code; *p; ++p) {
+                if (*p >= 'a' && *p <= 'z') *p = static_cast<char>(*p - 32);
             }
-            if (dup) continue;
-
+            float d = quickDistNm(hLat, hLon, lat, lon);
+            for (int i = 0; i < foundCnt; ++i) {
+                if (strcmp(top[i].code, code) == 0) return;
+            }
             if (foundCnt < 3 || d < top[2].dist) {
                 int pos = (foundCnt < 3) ? foundCnt : 2;
                 while (pos > 0 && d < top[pos - 1].dist) {
                     if (pos < 3) top[pos] = top[pos - 1];
                     --pos;
                 }
-                strlcpy(top[pos].code, codeStr, sizeof(top[pos].code));
+                strlcpy(top[pos].code, code, sizeof(top[pos].code));
                 top[pos].lat  = lat;
                 top[pos].lon  = lon;
                 top[pos].dist = d;
                 if (foundCnt < 3) ++foundCnt;
             }
+        };
+
+        // Tier 1 & 2: Overpass primary + Kumi mirror (fast node-only IATA/ICAO search!)
+        char query[200];
+        snprintf(query, sizeof(query),
+                 "[out:json][timeout:8];node[\"aeroway\"=\"aerodrome\"][\"iata\"](around:160000,%.4f,%.4f);out 18;",
+                 hLat, hLon);
+        String body = "data=" + urlEncode(query);
+        const char* mirrors[2] = {
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter"
+        };
+        const char* mirrorNames[2] = {"Overpass", "Overpass-Kumi"};
+
+        for (int m = 0; m < 2 && foundCnt == 0; ++m) {
+            WiFiClientSecure client;
+            client.setInsecure();
+            client.setTimeout(9);
+            HTTPClient http;
+            http.useHTTP10(true);
+            http.setConnectTimeout(6000);
+            http.setTimeout(9000);
+            http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
+            if (!http.begin(client, mirrors[m])) continue;
+            http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+            int code = http.POST(body);
+            if (code == HTTP_CODE_OK) {
+                JsonDocument filter;
+                filter["elements"][0]["lat"]          = true;
+                filter["elements"][0]["lon"]          = true;
+                filter["elements"][0]["tags"]["iata"] = true;
+                filter["elements"][0]["tags"]["icao"] = true;
+                JsonDocument doc;
+                http.getStream().setTimeout(0);
+                if (!deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter))) {
+                    for (JsonObject el : doc["elements"].as<JsonArray>()) {
+                        const char* cs = el["tags"]["icao"] | (el["tags"]["iata"] | "");
+                        insertApt(cs, el["lat"] | 0.0, el["lon"] | 0.0);
+                    }
+                    if (foundCnt > 0) usedSource = mirrorNames[m];
+                }
+            }
+            http.end();
+        }
+
+        // Tier 3 fallback: OpenStreetMap Nominatim airport search (small fast JSON)
+        if (foundCnt == 0) {
+            double dLat = 1.6;
+            double cosLat = fabs(cos(hLat * 0.017453292519943295));
+            double dLon = (cosLat > 0.2) ? (1.6 / cosLat) : 4.0;
+            char nUrl[220];
+            snprintf(nUrl, sizeof(nUrl),
+                     "https://nominatim.openstreetmap.org/search?format=json&limit=8&q=international+airport"
+                     "&viewbox=%.3f,%.3f,%.3f,%.3f&bounded=1&extratags=1",
+                     hLon - dLon, hLat + dLat, hLon + dLon, hLat - dLat);
+
+            WiFiClientSecure client;
+            client.setInsecure();
+            client.setTimeout(8);
+            HTTPClient http;
+            http.useHTTP10(true);
+            http.setConnectTimeout(6000);
+            http.setTimeout(8000);
+            http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
+            if (http.begin(client, nUrl) && http.GET() == HTTP_CODE_OK) {
+                JsonDocument filter;
+                filter[0]["lat"]              = true;
+                filter[0]["lon"]              = true;
+                filter[0]["name"]             = true;
+                filter[0]["extratags"]["iata"] = true;
+                filter[0]["extratags"]["icao"] = true;
+                JsonDocument doc;
+                http.getStream().setTimeout(0);
+                if (!deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter)) && doc.is<JsonArray>()) {
+                    int autoIdx = 1;
+                    for (JsonObject el : doc.as<JsonArray>()) {
+                        const char* cs = el["extratags"]["icao"] | (el["extratags"]["iata"] | "");
+                        char fallback[6];
+                        if (!cs || cs[0] == '\0') {
+                            snprintf(fallback, sizeof(fallback), "AP%d", autoIdx++);
+                            cs = fallback;
+                        }
+                        insertApt(cs, strtod(el["lat"] | "0", nullptr), strtod(el["lon"] | "0", nullptr));
+                    }
+                    if (foundCnt > 0) usedSource = "Nominatim";
+                }
+            }
+            http.end();
         }
 
         JsonDocument out;
-        out["ok"] = (foundCnt > 0);
+        out["ok"]     = (foundCnt > 0);
+        out["source"] = usedSource;
+        if (foundCnt == 0) {
+            out["error"] = "All airport APIs were busy or returned none nearby — try again shortly or type CODE:lat,lon.";
+        }
         JsonArray arr = out["airports"].to<JsonArray>();
         for (int i = 0; i < foundCnt; ++i) {
             JsonObject o = arr.add<JsonObject>();
@@ -698,7 +814,7 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         }
         String resp;
         serializeJson(out, resp);
-        s_server.send(200, "application/json", resp);
+        s_server.send(foundCnt > 0 ? 200 : 502, "application/json", resp);
     });
 
     // Saved Multi-SSID Wi-Fi Manager APIs (NEVER exposes passwords!)
@@ -800,6 +916,10 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         doc["fpsCap"]        = settings.fpsCap;
         doc["cpuMhz"]        = settings.cpuMhz;
         doc["radiusNm"]      = settings.radiusNm;
+        doc["homeLat"]       = settings.homeLat;
+        doc["homeLon"]       = settings.homeLon;
+        doc["airportsStr"]   = settings.airportsStr;
+        doc["activeFeed"]    = snapshot.activeFeed;
         doc["theme"]         = settings.theme;
         doc["units"]         = settings.units;
         doc["labelFormat"]   = settings.labelFormat;
