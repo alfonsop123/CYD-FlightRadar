@@ -1,0 +1,17 @@
+{
+  "$schema": "https://esphome.github.io/esp-web-tools/manifest.schema.json",
+  "name": "CYD-FlightRadar (ST7789 / 2USB)",
+  "version": "1.0.0",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        {
+          "path": "firmware/cyd-flightradar-st7789-merged.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}
