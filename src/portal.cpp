@@ -7,9 +7,17 @@
 #include <cstring>
 #include <vector>
 
+#include "i18n.h"
 #include "settings.h"
+#include "touch_manager.h"
 
 namespace {
+
+// Big tappable CANCEL / BACK button at the bottom of the AP setup screen
+constexpr int16_t CANCEL_X = 50;
+constexpr int16_t CANCEL_Y = 196;
+constexpr int16_t CANCEL_W = SCREEN_W - 100;
+constexpr int16_t CANCEL_H = 30;
 
 void setStatusLedBlue(bool on) {
     digitalWrite(CYD_LED_R, HIGH);
@@ -17,42 +25,46 @@ void setStatusLedBlue(bool on) {
     digitalWrite(CYD_LED_B, on ? LOW : HIGH);
 }
 
-void drawPortalBanner(TFT_eSPI& tft, const char* apSsid, const char* apIp, bool isFirstBoot) {
+void drawPortalBanner(TFT_eSPI& tft, const AppSettings& settings,
+                      const char* apSsid, const char* apIp, bool isFirstBoot) {
+    const LangStrings& L   = i18n(settings.language);
+    const ThemePalette pal = themePaletteFor(settings.theme);
+
     tft.fillScreen(COL_BLACK);
-    tft.drawRoundRect(6, 6, SCREEN_W - 12, SCREEN_H - 12, 8, COL_GRID_OUTER);
+    tft.drawRoundRect(6, 6, SCREEN_W - 12, SCREEN_H - 12, 8, pal.gridOuter);
 
     tft.setTextDatum(TC_DATUM);
-    tft.setTextColor(COL_SWEEP_LEAD, COL_BLACK);
+    tft.setTextColor(pal.sweepLead, COL_BLACK);
     tft.drawString(APP_NAME " Setup", SCREEN_W / 2, 16, 4);
 
     tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
-    tft.drawString(isFirstBoot ? "Quick Wi-Fi Setup (Step 1 of 2)" : "Wi-Fi AP Setup Active",
+    tft.drawString(isFirstBoot ? "Quick Wi-Fi Setup" : "Wi-Fi AP Setup Active",
                    SCREEN_W / 2, 46, 2);
 
-    tft.drawFastHLine(24, 68, SCREEN_W - 48, COL_BORDER);
+    tft.drawFastHLine(24, 66, SCREEN_W - 48, COL_BORDER);
 
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(COL_WHITE, COL_BLACK);
-    tft.drawString("1. Connect phone to Wi-Fi:", 20, 78, 2);
+    tft.drawString("1. Connect phone to Wi-Fi:", 20, 76, 2);
     tft.setTextColor(COL_ALT_CLIMB, COL_BLACK);
-    tft.drawString(apSsid, 36, 98, 2);
+    tft.drawString(apSsid, 36, 96, 2);
 
     tft.setTextColor(COL_WHITE, COL_BLACK);
-    tft.drawString("2. Open in browser:", 20, 122, 2);
+    tft.drawString("2. Open in browser:", 20, 120, 2);
     tft.setTextColor(COL_ALT_CRUISE, COL_BLACK);
     String url = String("http://") + apIp;
-    tft.drawString(url, 36, 142, 2);
+    tft.drawString(url, 36, 140, 2);
 
     tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
-    tft.drawString("Tip: After connecting to home Wi-Fi,", 20, 174, 1);
-    tft.drawString("open the IP shown on screen to search", 20, 186, 1);
-    tft.drawString("by address & access all settings!", 20, 198, 1);
+    tft.drawString("Tip: Open the IP on screen once online", 20, 168, 1);
+    tft.drawString("to search by address & tweak everything!", 20, 180, 1);
 
-    tft.setTextDatum(TC_DATUM);
-    char footer[64];
-    snprintf(footer, sizeof(footer), "%s  |  v%s  |  Timeout: %us",
-             CYD_VARIANT_NAME, APP_VERSION, AP_TIMEOUT_SECONDS);
-    tft.drawString(footer, SCREEN_W / 2, 218, 1);
+    // Clear, tappable CANCEL / BACK button so users NEVER have to reboot to exit AP!
+    tft.fillRoundRect(CANCEL_X, CANCEL_Y, CANCEL_W, CANCEL_H, 6, 0x4000);
+    tft.drawRoundRect(CANCEL_X, CANCEL_Y, CANCEL_W, CANCEL_H, 6, COL_ERROR);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(COL_WHITE, 0x4000);
+    tft.drawString(L.cancelBack, SCREEN_W / 2, CANCEL_Y + CANCEL_H / 2, 2);
 }
 
 bool runPortal(AppSettings& settings, TFT_eSPI& tft, bool forcePortal) {
@@ -71,16 +83,14 @@ bool runPortal(AppSettings& settings, TFT_eSPI& tft, bool forcePortal) {
     snprintf(lonBuf, sizeof(lonBuf), "%.4f", settings.homeLon);
     snprintf(radBuf, sizeof(radBuf), "%u", settings.radiusNm);
 
-    // Beginner-friendly Quick Setup ONLY (no overwhelming 35-field wall!).
-    // Full tabbed dashboard + address search lives at http://<cyd-ip>/ once online.
     WiFiManagerParameter pIntro(
         "<div style='background:#0d2215;border:1px solid #1d4b2c;border-radius:8px;padding:10px;margin:10px 0;font-size:13px;line-height:1.45;'>"
         "<b style='color:#39ff74;'>Quick Setup (2 easy steps)</b><br>"
         "1. Pick your home Wi-Fi &amp; password above and tap <b>Save</b>.<br>"
-        "2. Once connected, the screen shows an IP like <code>http://cyd-flightradar.local/</code> — "
-        "open it on your phone/PC to <b>search your address</b>, set watchlist alerts, themes, airports, quiet hours &amp; OTA updates!"
+        "2. Once connected, open <code>http://cyd-flightradar.local/</code> (or the IP shown on screen) "
+        "to <b>search your address</b>, view the live browser radar, configure alerts, labels &amp; OTA updates!"
         "</div>"
-        "<p style='font-size:12px;color:#9ab;margin:4px 0 8px;'>Optional — leave coordinates at 0.0 to set by address later:</p>");
+        "<p style='font-size:12px;color:#9ab;margin:4px 0 8px;'>Optional — leave coordinates at 0.0 to search by address later:</p>");
 
     WiFiManagerParameter pLat("fr_lat", "Home Latitude (optional)", latBuf, sizeof(latBuf),
                               "inputmode='decimal' placeholder='e.g. 51.4779'");
@@ -145,27 +155,58 @@ bool runPortal(AppSettings& settings, TFT_eSPI& tft, bool forcePortal) {
     wm.setAPCallback([&](WiFiManager* activeWm) {
         setStatusLedBlue(true);
         String ipStr = WiFi.softAPIP().toString();
-        drawPortalBanner(tft, AP_SETUP_SSID, ipStr.c_str(), !settings.configured);
+        drawPortalBanner(tft, settings, AP_SETUP_SSID, ipStr.c_str(), !settings.configured);
         Serial.printf("[portal] AP started: SSID=%s IP=%s\n",
                       activeWm->getConfigPortalSSID().c_str(), ipStr.c_str());
     });
 
+    // Non-blocking AP portal loop so tapping CANCEL/BACK (or BOOT button) exits cleanly!
+    wm.setConfigPortalBlocking(false);
+
     bool result = false;
     if (forcePortal) {
         setStatusLedBlue(true);
-        result = wm.startConfigPortal(AP_SETUP_SSID);
-        setStatusLedBlue(false);
-        WiFi.mode(WIFI_STA);
-        WiFi.setSleep(false);
-        if (WiFi.status() != WL_CONNECTED) {
-            WiFi.begin();
+        wm.startConfigPortal(AP_SETUP_SSID);
+    } else {
+        result = wm.autoConnect(AP_SETUP_SSID);
+        if (result) {
+            setStatusLedBlue(false);
+            return true;
         }
-        return savedParams || result;
     }
 
-    result = wm.autoConnect(AP_SETUP_SSID);
+    // Drain any tap left over from pressing WI-FI AP SETUP
+    uint32_t openedMs = millis();
+    while (wm.getConfigPortalActive()) {
+        wm.process();
+
+        // Physical BOOT button exits AP portal immediately
+        if ((millis() - openedMs) > 600UL && digitalRead(CYD_BOOT_BTN) == LOW) {
+            Serial.println("[portal] BOOT pressed -> exiting AP portal");
+            wm.stopConfigPortal();
+            break;
+        }
+
+        // Touchscreen CANCEL / BACK button exits AP portal immediately
+        int16_t tx = 0, ty = 0;
+        if ((millis() - openedMs) > 350UL && TouchManager::pollEvent(tx, ty) == TOUCH_TAP) {
+            if (tx >= CANCEL_X - 8 && tx <= CANCEL_X + CANCEL_W + 8 &&
+                ty >= CANCEL_Y - 6 && ty <= CANCEL_Y + CANCEL_H + 8) {
+                Serial.println("[portal] CANCEL tapped -> exiting AP portal");
+                wm.stopConfigPortal();
+                break;
+            }
+        }
+        delay(5);
+    }
+
     setStatusLedBlue(false);
-    return result;
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    if (WiFi.status() != WL_CONNECTED) {
+        WiFi.begin();
+    }
+    return savedParams || (WiFi.status() == WL_CONNECTED);
 }
 
 } // namespace

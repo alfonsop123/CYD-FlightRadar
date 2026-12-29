@@ -177,7 +177,8 @@ table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;
           <option value="5">Callsign + Alt + Spd</option>
         </select></div>
         <div><label>Screen Orientation</label><select id="rotation"><option value="1">Landscape (USB right)</option><option value="3">Flipped (USB left)</option></select></div>
-        <div><label>FPS Cap (lower = cooler)</label><select id="fpsCap"><option value="15">15 FPS (eco)</option><option value="24">24 FPS</option><option value="30">30 FPS (smooth)</option></select></div>
+        <div><label>FPS Cap</label><select id="fpsCap"><option value="15">15 FPS (eco)</option><option value="24">24 FPS</option><option value="30">30 FPS (smooth)</option><option value="45">45 FPS (turbo)</option></select></div>
+        <div><label>CPU Clock</label><select id="cpuMhz"><option value="80">80 MHz (eco)</option><option value="160">160 MHz</option><option value="240">240 MHz (100% max)</option></select></div>
       </div>
       <label style="margin-top:10px">Sidebar Detail Fields (Page 1 when locked — tap card on CYD for Page 2!)</label>
       <div class="grid2">
@@ -188,7 +189,7 @@ table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;
         <label class="chk"><input id="dHdg" type="checkbox">Heading &amp; Vertical Speed</label>
         <label class="chk"><input id="dSqk" type="checkbox">Squawk Code</label>
       </div>
-      <label>Brightness: <b id="brVal">220</b>/255</label><input id="brightness" type="range" min="45" max="255" oninput="brVal.textContent=this.value">
+      <label>Brightness: <b id="brVal">220</b>/255</label><input id="brightness" type="range" min="20" max="255" oninput="brVal.textContent=this.value">
       <div class="grid2">
         <label class="chk"><input id="invertColors" type="checkbox">Invert colors (ST7789/2USB)</label>
         <label class="chk"><input id="autoBrightness" type="checkbox">Auto-brightness (LDR GPIO 34)</label>
@@ -318,7 +319,7 @@ table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;
 
 <script>
 const $=id=>document.getElementById(id);
-const numF=['homeLat','homeLon','radiusNm','pollIntervalSec','proxAlertNm','sourceMode','language','theme','units','rotation','fpsCap','labelFormat','brightness','altFilter','minAltFt','maxAltFt','tzOffsetHours','quietStartHr','quietEndHr','sleepTimeoutMin'];
+const numF=['homeLat','homeLon','radiusNm','pollIntervalSec','proxAlertNm','sourceMode','language','theme','units','rotation','fpsCap','cpuMhz','labelFormat','brightness','altFilter','minAltFt','maxAltFt','tzOffsetHours','quietStartHr','quietEndHr','sleepTimeoutMin'];
 const txtF=['customUrl','airportsStr','watchlist'];
 const chkF=['invertColors','autoBrightness','showTrails','smoothMotion','headingUp','routeLookup','demoMode','ledAlerts','audioEnabled','quietEnabled','quietMuteAudio','quietAutoDim','quietNightTheme','sleepOnlyQuiet','sdLogEnabled','invertTouchX','invertTouchY'];
 let lastStatus={aircraft:[],radiusNm:25,theme:0,units:0,labelFormat:0},selHex='',sweep=0;

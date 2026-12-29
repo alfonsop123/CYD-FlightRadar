@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <TFT_eSPI.h>
 #include <WiFi.h>
+#include <esp_bt.h>
 #include <ctime>
 
 #include "adsb_client.h"
@@ -45,7 +46,8 @@ uint32_t frameIntervalMs() {
     uint8_t fps = g_settings.fpsCap;
     if (fps <= 15) return 66;
     if (fps <= 24) return 41;
-    return 33;  // 30 FPS
+    if (fps <= 30) return 33;
+    return 22;  // 45 FPS turbo mode
 }
 
 const char* themeLabel(uint8_t theme, const LangStrings& L) {
@@ -78,9 +80,16 @@ void setRgbLed(bool r, bool g, bool b) {
 }
 
 void applyBacklightImmediate(uint8_t duty) {
-    if (duty < BL_MIN_DUTY) duty = BL_MIN_DUTY;
+    if (duty < 15) duty = 15;
     g_smoothedDuty = static_cast<float>(duty);
     ledcWrite(BL_PWM_CHANNEL, duty);
+}
+
+void initBacklightPwm() {
+    // Must be called AFTER g_tft.init() so TFT_eSPI never detaches GPIO 21 from LEDC!
+    ledcSetup(BL_PWM_CHANNEL, BL_PWM_FREQ, BL_PWM_RES);
+    ledcAttachPin(CYD_TFT_BL, BL_PWM_CHANNEL);
+    applyBacklightImmediate(g_settings.brightness > 0 ? g_settings.brightness : BL_DEFAULT_DUTY);
 }
 
 void syncNtpTime() {
@@ -181,15 +190,16 @@ void initBoardPins() {
     setRgbLed(false, false, false);
 
     pinMode(CYD_LDR_PIN, INPUT);
-    ledcSetup(BL_PWM_CHANNEL, BL_PWM_FREQ, BL_PWM_RES);
-    ledcAttachPin(CYD_TFT_BL, BL_PWM_CHANNEL);
-    applyBacklightImmediate(BL_DEFAULT_DUTY);
-
-    AudioAlerts::begin();
     pinMode(CYD_BOOT_BTN, INPUT_PULLUP);
+    AudioAlerts::begin();
+
+    // Free unused Bluetooth DRAM (~30-40 KB extra heap for TLS, sprite & LAN UI!)
+    btStop();
+    esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
 }
 
 void applyTouchAndDisplay() {
+    setCpuFrequencyMhz(g_settings.cpuMhz);
     g_ui.applyDisplaySettings(g_settings);
     applyBacklightImmediate(g_settings.brightness);
     TouchManager::setRotation(g_settings.rotation);
@@ -315,11 +325,13 @@ void setup() {
 
     initBoardPins();
     SettingsStore::load(g_settings);
-    applyBacklightImmediate(g_settings.brightness);
+    setCpuFrequencyMhz(g_settings.cpuMhz);
     g_lastActivityMs = millis();
 
     // Allocate 220x220 8-bit sprite BEFORE Wi-Fi/TLS fragments heap.
     g_tft.init();
+    // Attach LEDC PWM AFTER g_tft.init() so GPIO 21 stays under PWM control!
+    initBacklightPwm();
     g_ui.begin(g_settings);
     g_ui.drawSplash("Initializing...");
 

@@ -6,7 +6,7 @@
 // Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "1.6.0"
+#define APP_VERSION         "1.7.0"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
 #define MDNS_HOSTNAME       "cyd-flightradar"
@@ -47,7 +47,7 @@
 #define BL_PWM_CHANNEL      0
 #define BL_PWM_FREQ         5000
 #define BL_PWM_RES          8
-#define BL_MIN_DUTY         45
+#define BL_MIN_DUTY         20
 #define BL_MAX_DUTY         255
 #define BL_DEFAULT_DUTY     220
 
@@ -72,7 +72,7 @@
 #define TS_MAXX             3700
 #define TS_MINY             240
 #define TS_MAXY             3800
-#define TS_MIN_PRESSURE     280
+#define TS_MIN_PRESSURE     180
 
 // ---------------------------------------------------------------------------
 // Screen & Layout Geometry (Landscape 320x240)
@@ -116,7 +116,8 @@
 #define BTN_MUTE_W          31
 #define BTN_MUTE_H          26
 
-#define AIRCRAFT_TAP_RADIUS 20
+#define AIRCRAFT_TAP_RADIUS 34
+#define AIRCRAFT_SNAP_RADIUS 54
 
 // ---------------------------------------------------------------------------
 // Radar, Alerts & Networking Defaults (NO personal data or local IPs)
@@ -325,7 +326,8 @@ struct AppSettings {
     uint8_t  units;
     uint8_t  language;
     uint16_t pollIntervalSec;
-    uint8_t  fpsCap;           // 15, 24, or 30 FPS
+    uint8_t  fpsCap;           // 15, 24, 30, or 45 FPS
+    uint16_t cpuMhz;           // 80, 160, or 240 MHz
     uint8_t  labelFormat;      // LabelFormat enum
     uint8_t  detailMask;       // DTL_* bitmask for locked sidebar card
     uint8_t  theme;

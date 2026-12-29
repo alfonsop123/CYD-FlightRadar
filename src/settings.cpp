@@ -18,7 +18,14 @@ bool isValidCoord(double val, double minVal, double maxVal) {
 uint8_t clampFpsCap(uint8_t fps) {
     if (fps <= 18) return 15;
     if (fps <= 26) return 24;
-    return 30;
+    if (fps <= 36) return 30;
+    return 45;
+}
+
+uint16_t clampCpuMhz(uint16_t mhz) {
+    if (mhz <= 100) return 80;
+    if (mhz <= 180) return 160;
+    return 240;
 }
 
 } // namespace
@@ -38,6 +45,7 @@ void setDefaults(AppSettings& s) {
     s.language        = LANG_EN;
     s.pollIntervalSec = DEFAULT_POLL_SEC;
     s.fpsCap          = DEFAULT_FPS_CAP;
+    s.cpuMhz          = 240;  // 100% default clock speed
     s.labelFormat     = LBL_CALLSIGN;
     s.detailMask      = DTL_DEFAULT_MASK;
     s.theme           = THEME_GREEN;
@@ -106,6 +114,7 @@ void load(AppSettings& s) {
 
     s.pollIntervalSec = constrain(prefs.getUShort("poll", DEFAULT_POLL_SEC), MIN_POLL_SEC, MAX_POLL_SEC);
     s.fpsCap          = clampFpsCap(prefs.getUChar("fps", DEFAULT_FPS_CAP));
+    s.cpuMhz          = clampCpuMhz(prefs.getUShort("cpu", 240));
     uint8_t lblFmt    = prefs.getUChar("lblfmt", LBL_CALLSIGN);
     s.labelFormat     = (lblFmt < LBL_FORMAT_COUNT) ? lblFmt : LBL_CALLSIGN;
     s.detailMask      = prefs.getUChar("dtlmask", DTL_DEFAULT_MASK);
@@ -176,6 +185,7 @@ void save(const AppSettings& s) {
     prefs.putUChar("lang", s.language);
     prefs.putUShort("poll", s.pollIntervalSec);
     prefs.putUChar("fps", s.fpsCap);
+    prefs.putUShort("cpu", s.cpuMhz);
     prefs.putUChar("lblfmt", s.labelFormat);
     prefs.putUChar("dtlmask", s.detailMask);
     prefs.putUChar("theme", s.theme);
@@ -253,6 +263,7 @@ String toJson(const AppSettings& s) {
     doc["language"]        = s.language;
     doc["pollIntervalSec"] = s.pollIntervalSec;
     doc["fpsCap"]          = s.fpsCap;
+    doc["cpuMhz"]          = s.cpuMhz;
     doc["labelFormat"]     = s.labelFormat;
     doc["detailMask"]      = s.detailMask;
     doc["theme"]           = s.theme;
@@ -321,6 +332,7 @@ bool applyJson(AppSettings& s, const char* json) {
     if (doc["language"].is<int>())        s.language        = constrain(doc["language"].as<int>(), 0, LANG_COUNT - 1);
     if (doc["pollIntervalSec"].is<int>()) s.pollIntervalSec = constrain(doc["pollIntervalSec"].as<int>(), MIN_POLL_SEC, MAX_POLL_SEC);
     if (doc["fpsCap"].is<int>())          s.fpsCap          = clampFpsCap(static_cast<uint8_t>(doc["fpsCap"].as<int>()));
+    if (doc["cpuMhz"].is<int>())          s.cpuMhz          = clampCpuMhz(static_cast<uint16_t>(doc["cpuMhz"].as<int>()));
     if (doc["labelFormat"].is<int>())     s.labelFormat     = constrain(doc["labelFormat"].as<int>(), 0, LBL_FORMAT_COUNT - 1);
     if (doc["detailMask"].is<int>())      s.detailMask      = static_cast<uint8_t>(doc["detailMask"].as<int>() & 0x7F);
     if (doc["theme"].is<int>())           s.theme           = constrain(doc["theme"].as<int>(), 0, THEME_COUNT - 1);

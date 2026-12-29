@@ -184,46 +184,7 @@ void RadarUI::fastSinCos(float deg, float& s, float& c) const {
 
 void RadarUI::loadPalette(uint8_t theme) {
     _activeTheme = (theme < THEME_COUNT) ? theme : THEME_GREEN;
-    switch (_activeTheme) {
-        case THEME_AMBER:
-            _palette = {
-                0x6120, 0x8240, 0xC480,
-                0x4120, 0x6120, 0x8240, 0xC480, 0xFC00,
-                0x6120, 0xFFE0
-            };
-            break;
-        case THEME_CYAN:
-            _palette = {
-                0x0255, 0x0375, 0x05BF,
-                0x012A, 0x0255, 0x0375, 0x05BF, 0x07FF,
-                0x0255, 0xFC00
-            };
-            break;
-        case THEME_STEALTH:
-            // Low-glare slate blue-gray
-            _palette = {
-                0x2104, 0x4208, 0x630C,
-                0x2104, 0x3186, 0x4208, 0x630C, 0x8410,
-                0x2104, 0xFC00
-            };
-            break;
-        case THEME_NIGHT:
-            // Pure deep-red NVG night-vision mode (preserves dark adaptation)
-            _palette = {
-                0x2000, 0x4000, 0x8000,
-                0x2000, 0x4000, 0x6000, 0x8000, 0xC000,
-                0x4000, 0xF800
-            };
-            break;
-        case THEME_GREEN:
-        default:
-            _palette = {
-                0x0240, 0x0480, 0x05A0,
-                0x0120, 0x0240, 0x0360, 0x05A0, 0x07E0,
-                0x0240, 0xFFE0
-            };
-            break;
-    }
+    _palette = themePaletteFor(_activeTheme);
 }
 
 void RadarUI::setActiveTheme(uint8_t theme) {
@@ -875,6 +836,11 @@ void RadarUI::drawRadarFrame(const RadarSnapshot& snapshot, const AppSettings& s
         _sprite.drawString(_toastText, RADAR_CX, 25, 1);
     }
 
+    if (_tapRippleX >= 0 && static_cast<int32_t>(_tapRippleUntilMs - nowMs) > 0) {
+        _sprite.drawCircle(_tapRippleX, _tapRippleY, 8, _palette.sweepLead);
+        _sprite.drawCircle(_tapRippleX, _tapRippleY, 14, _palette.gridOuter);
+    }
+
     _sprite.pushSprite(RADAR_X, RADAR_Y);
 }
 
@@ -1111,8 +1077,6 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
             snprintf(val, sizeof(val), "%.2f,%.2f", locked->lat, locked->lon);
             _tft.setTextColor(COL_WHITE, COL_SIDEBAR_BG);
             _tft.drawString(val, sx, 158, 1);
-            _tft.setTextColor(_palette.gridLabel, COL_SIDEBAR_BG);
-            _tft.drawString("TAP: P1 / CLR", sx, 168, 1);
         } else {
             // Page 1: Configurable Flight Telemetry Rows
             int16_t ry = 75;
@@ -1127,9 +1091,9 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
                          locked->bearingDeg);
                 _tft.setTextColor(locked->approaching ? _palette.sweepLead : COL_WHITE, COL_SIDEBAR_BG);
                 _tft.drawString(val, sx, ry + 9, 1);
-                ry += 22;
+                ry += 20;
             }
-            if ((dm & DTL_ALT_VS) && ry <= 148) {
+            if ((dm & DTL_ALT_VS) && ry <= 140) {
                 _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
                 _tft.drawString(L.alt, sx, ry, 1);
                 if (locked->onGround) strlcpy(val, L.ground, sizeof(val));
@@ -1138,9 +1102,9 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
                 _tft.setTextColor(altCol, COL_SIDEBAR_BG);
                 _tft.drawString(val, sx, ry + 9, 1);
                 if (!locked->onGround) drawTriangleArrow(_tft, SCREEN_W - 10, ry + 9, locked->vertRateFpm, altCol);
-                ry += 22;
+                ry += 20;
             }
-            if ((dm & DTL_SPEED) && ry <= 148) {
+            if ((dm & DTL_SPEED) && ry <= 140) {
                 _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
                 _tft.drawString(L.spd, sx, ry, 1);
                 snprintf(val, sizeof(val), "%.0f %s",
@@ -1148,25 +1112,36 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
                          speedUnitLower(settings.units));
                 _tft.setTextColor(COL_WHITE, COL_SIDEBAR_BG);
                 _tft.drawString(val, sx, ry + 9, 1);
-                ry += 22;
+                ry += 20;
             }
-            if ((dm & DTL_HDG) && ry <= 152) {
+            if ((dm & DTL_HDG) && ry <= 142) {
                 _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
                 _tft.drawString(L.hdgVs, sx, ry, 1);
                 if (locked->hasHeading) snprintf(val, sizeof(val), "%03.0fd %+d", locked->headingDeg, static_cast<int>(locked->vertRateFpm));
                 else snprintf(val, sizeof(val), "--- %+d", static_cast<int>(locked->vertRateFpm));
                 _tft.setTextColor(COL_WHITE, COL_SIDEBAR_BG);
                 _tft.drawString(val, sx, ry + 9, 1);
-                ry += 20;
+                ry += 18;
             }
-            if ((dm & DTL_SQUAWK) && ry <= 158) {
+            if ((dm & DTL_SQUAWK) && ry <= 146) {
                 snprintf(val, sizeof(val), "SQK %s", locked->squawk[0] ? locked->squawk : "----");
                 _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
                 _tft.drawString(val, sx, ry, 1);
             }
-            _tft.setTextColor(_palette.gridLabel, COL_SIDEBAR_BG);
-            _tft.drawString("TAP: MORE >", sx, 168, 1);
         }
+
+        // Explicit [1/2 >] / [< 2/2] page toggle + [X] close buttons (never accidentally dismiss!)
+        _tft.fillRoundRect(SIDEBAR_X + 4, 159, 50, 15, 3, COL_BTN_CFG_BG);
+        _tft.drawRoundRect(SIDEBAR_X + 4, 159, 50, 15, 3, _palette.gridOuter);
+        _tft.setTextDatum(MC_DATUM);
+        _tft.setTextColor(_palette.sweepLead, COL_BTN_CFG_BG);
+        _tft.drawString(_detailPage == 0 ? "1/2 >" : "< 2/2", SIDEBAR_X + 29, 167, 1);
+
+        _tft.fillRoundRect(SIDEBAR_X + 57, 159, 25, 15, 3, 0x4000);
+        _tft.drawRoundRect(SIDEBAR_X + 57, 159, 25, 15, 3, COL_ERROR);
+        _tft.setTextColor(COL_WHITE, 0x4000);
+        _tft.drawString("X", SIDEBAR_X + 69, 167, 1);
+        _tft.setTextDatum(TL_DATUM);
     } else if (_hasLock) {
         _tft.setTextColor(COL_WARN, COL_SIDEBAR_BG);
         _tft.drawString(_lockedCallsign, sx, 40, 2);
@@ -1386,12 +1361,20 @@ UiAction RadarUI::handleTouch(bool isLongPress, int16_t sx, int16_t sy,
     if (hitRect(sx, sy, RADAR_X, RADAR_Y, RADAR_SIZE, RADAR_SIZE)) {
         int16_t localX = sx - RADAR_X;
         int16_t localY = sy - RADAR_Y;
+        _tapRippleX = localX;
+        _tapRippleY = localY;
+        _tapRippleUntilMs = nowMs + 320UL;
+
         float scale = (settings.radiusNm > 0)
                           ? (static_cast<float>(RADAR_RADIUS_PX) / static_cast<float>(settings.radiusNm))
                           : 1.0f;
 
+        // Generous 34px direct tap radius + smart lone-aircraft snap within 54px!
         int32_t bestDistSq = AIRCRAFT_TAP_RADIUS * AIRCRAFT_TAP_RADIUS;
         int bestIdx = -1;
+        int snapCount = 0;
+        int snapIdx = -1;
+        int32_t snapMaxSq = AIRCRAFT_SNAP_RADIUS * AIRCRAFT_SNAP_RADIUS;
 
         for (uint16_t i = 0; i < snapshot.count; ++i) {
             if (!matchesFilter(snapshot.aircraft[i], settings)) continue;
@@ -1404,6 +1387,14 @@ UiAction RadarUI::handleTouch(bool isLongPress, int16_t sx, int16_t sy,
                 bestDistSq = dSq;
                 bestIdx = static_cast<int>(i);
             }
+            if (dSq <= snapMaxSq) {
+                ++snapCount;
+                snapIdx = static_cast<int>(i);
+            }
+        }
+
+        if (bestIdx < 0 && snapCount == 1) {
+            bestIdx = snapIdx;  // Only one plane near fingertip -> lock it reliably!
         }
 
         if (bestIdx >= 0) {
@@ -1422,14 +1413,15 @@ UiAction RadarUI::handleTouch(bool isLongPress, int16_t sx, int16_t sy,
         }
     }
 
-    if (_hasLock && hitRect(sx, sy, SIDEBAR_X, 32, SIDEBAR_W, BTN_RANGE_Y - 36)) {
-        if (_detailPage == 0) {
-            _detailPage = 1;
-            _sidebarDirty = true;
-            return UI_ACTION_NONE;
+    if (_hasLock && hitRect(sx, sy, SIDEBAR_X, 32, SIDEBAR_W, BTN_RANGE_Y - 34)) {
+        // Explicit [X] button closes; tapping anywhere else toggles Page 1 <-> Page 2 cleanly!
+        if (hitRect(sx, sy, SIDEBAR_X + 55, 155, 31, 22)) {
+            clearSelection();
+            return UI_ACTION_TARGET_CLEARED;
         }
-        clearSelection();
-        return UI_ACTION_TARGET_CLEARED;
+        _detailPage = (_detailPage == 0) ? 1 : 0;
+        _sidebarDirty = true;
+        return UI_ACTION_NONE;
     }
 
     return UI_ACTION_NONE;

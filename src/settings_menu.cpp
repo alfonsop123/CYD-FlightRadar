@@ -75,7 +75,6 @@ void drawFirstBootChooser(TFT_eSPI& tft) {
     tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
     tft.drawString("Choose how to get started:", SCREEN_W / 2, 46, 2);
 
-    // 3 big finger-friendly cards
     const char* titles[3] = {"1. WI-FI HOTSPOT SETUP", "2. ON-DEVICE SETTINGS", "3. TRY DEMO MODE"};
     const char* subs[3]   = {"Connect phone -> 192.168.4.1", "Theme, invert, touch cal & more", "Live simulated radar (no Wi-Fi)"};
     const uint16_t cols[3] = {COL_SWEEP_LEAD, COL_ALT_CRUISE, COL_ALT_CLIMB};
@@ -102,60 +101,71 @@ FirstBootChoice handleFirstBootTap(int16_t sx, int16_t sy) {
 }
 
 void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
-    const LangStrings& L = i18n(settings.language);
+    const LangStrings& L   = i18n(settings.language);
+    const ThemePalette pal = themePaletteFor(settings.theme);
+
+    // Theme-aware background tints so tapping THEME gives an instant LIVE preview!
+    uint16_t hdrBg    = (settings.theme == THEME_NIGHT) ? 0x2000 : COL_SIDEBAR_BG;
+    uint16_t tileBg   = (settings.theme == THEME_NIGHT) ? 0x1000 : COL_SIDEBAR_BG;
+    uint16_t retBg    = (settings.theme == THEME_NIGHT) ? 0x4000 : pal.sweep1;
+    uint16_t textMain = (settings.theme == THEME_NIGHT) ? 0xF800 : COL_WHITE;
+
     tft.fillScreen(COL_BLACK);
 
-    // Top info header showing live Wi-Fi IP / mDNS URL so users always know where to configure!
-    tft.fillRect(0, 0, SCREEN_W, TOP_Y - 2, COL_SIDEBAR_BG);
-    tft.drawFastHLine(0, TOP_Y - 2, SCREEN_W, COL_BORDER);
+    // Top info header: live IP + perf readout (MHz / FPS / free KB)
+    tft.fillRect(0, 0, SCREEN_W, TOP_Y - 2, hdrBg);
+    tft.drawFastHLine(0, TOP_Y - 2, SCREEN_W, pal.gridOuter);
     tft.setTextDatum(TL_DATUM);
-    tft.setTextColor(COL_SWEEP_LEAD, COL_SIDEBAR_BG);
-    tft.drawString("SETTINGS", 8, 5, 2);
+    tft.setTextColor(pal.sweepLead, hdrBg);
+    tft.drawString(L.settingsTitle, 8, 5, 2);
 
     tft.setTextDatum(TR_DATUM);
-    char ver[24];
-    snprintf(ver, sizeof(ver), "v%s %s", APP_VERSION, CYD_VARIANT_NAME);
-    tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
-    tft.drawString(ver, SCREEN_W - 8, 9, 1);
+    char perf[40];
+    snprintf(perf, sizeof(perf), "%uMHz %uFPS %uKB",
+             settings.cpuMhz, settings.fpsCap,
+             static_cast<unsigned>(ESP.getFreeHeap() / 1024U));
+    tft.setTextColor(pal.gridLabel, hdrBg);
+    tft.drawString(perf, SCREEN_W - 8, 9, 1);
 
     tft.setTextDatum(TL_DATUM);
     char netLine[64];
     if (WiFi.status() == WL_CONNECTED) {
-        snprintf(netLine, sizeof(netLine), "WEB: http://%s/  (%s.local)",
+        snprintf(netLine, sizeof(netLine), "http://%s/ (%s.local)",
                  WiFi.localIP().toString().c_str(), MDNS_HOSTNAME);
-        tft.setTextColor(COL_ALT_CRUISE, COL_SIDEBAR_BG);
+        tft.setTextColor(pal.sweepLead, hdrBg);
     } else {
-        snprintf(netLine, sizeof(netLine), "OFFLINE — tap LAUNCH AP to set Wi-Fi");
-        tft.setTextColor(COL_WARN, COL_SIDEBAR_BG);
+        strlcpy(netLine, L.offlineHint, sizeof(netLine));
+        tft.setTextColor(COL_WARN, hdrBg);
     }
     tft.drawString(netLine, 8, 28, 1);
 
-    // Row 0
-    drawTile(tft, 0, 0, "THEME", shortTheme(settings.theme, L), COL_BORDER, COL_SWEEP_LEAD);
-    drawTile(tft, 1, 0, "UNITS", settings.units == UNIT_KM ? "KM" : "NM", COL_BORDER, COL_WHITE);
-    drawTile(tft, 2, 0, "FILTER", shortFilter(settings.altFilter, L), COL_BORDER, COL_ALT_CLIMB);
+    // Row 0: Theme (live preview!), Units, Filter
+    drawTile(tft, 0, 0, L.tileTheme, shortTheme(settings.theme, L), pal.sweepLead, pal.sweepLead, tileBg);
+    drawTile(tft, 1, 0, L.tileUnits, settings.units == UNIT_KM ? "KM" : "NM", pal.gridOuter, textMain, tileBg);
+    drawTile(tft, 2, 0, L.tileFilter, shortFilter(settings.altFilter, L), pal.gridOuter, pal.proxRing, tileBg);
 
-    // Row 1
+    // Row 1: Audio, Brightness (perceptual steps), Invert
     bool soundOn = settings.audioEnabled && !tempMuted;
-    drawTile(tft, 0, 1, "AUDIO", soundOn ? "ON" : "MUTED",
-             soundOn ? COL_SWEEP_LEAD : COL_BORDER, soundOn ? COL_SWEEP_LEAD : COL_WARN);
+    drawTile(tft, 0, 1, L.tileAudio, soundOn ? L.onTxt : L.mutedTxt,
+             soundOn ? pal.sweepLead : pal.gridOuter, soundOn ? pal.sweepLead : COL_WARN, tileBg);
+
     char brVal[12];
     int pct = (static_cast<int>(settings.brightness) * 100) / 255;
     snprintf(brVal, sizeof(brVal), "%d%%", pct);
-    drawTile(tft, 1, 1, "BRIGHT", brVal, COL_BORDER, COL_WHITE);
-    drawTile(tft, 2, 1, "INVERT", settings.invertColors ? "ON" : "OFF",
-             settings.invertColors ? COL_ALT_CRUISE : COL_BORDER, COL_WHITE);
+    drawTile(tft, 1, 1, L.tileBright, brVal, pal.gridOuter, textMain, tileBg);
+    drawTile(tft, 2, 1, L.tileInvert, settings.invertColors ? L.onTxt : L.offTxt,
+             settings.invertColors ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
 
-    // Row 2
-    drawTile(tft, 0, 2, "HDG-UP", settings.headingUp ? "ON" : "OFF", COL_BORDER, COL_WHITE);
-    drawTile(tft, 1, 2, "LANG", shortLang(settings.language), COL_BORDER, COL_WHITE);
-    drawTile(tft, 2, 2, "DEMO", settings.demoMode ? "ON" : "OFF",
-             settings.demoMode ? COL_WARN : COL_BORDER, settings.demoMode ? COL_WARN : COL_WHITE);
+    // Row 2: Heading-Up, Language (now translates EVERY label!), Demo
+    drawTile(tft, 0, 2, L.tileHdgUp, settings.headingUp ? L.onTxt : L.offTxt, pal.gridOuter, textMain, tileBg);
+    drawTile(tft, 1, 2, L.tileLang, shortLang(settings.language), pal.sweepLead, textMain, tileBg);
+    drawTile(tft, 2, 2, L.tileDemo, settings.demoMode ? L.onTxt : L.offTxt,
+             settings.demoMode ? COL_WARN : pal.gridOuter, settings.demoMode ? COL_WARN : textMain, tileBg);
 
-    // Row 3
-    drawTile(tft, 0, 3, "TOUCH", "CAL", COL_BORDER, COL_ALT_CRUISE);
-    drawTile(tft, 1, 3, "WI-FI AP", "SETUP", COL_ALT_CLIMB, COL_ALT_CLIMB, 0x2100);
-    drawTile(tft, 2, 3, "RETURN", "RADAR", COL_SWEEP_LEAD, COL_SWEEP_LEAD, 0x0120);
+    // Row 3: Touch Cal, Wi-Fi AP Setup, Return
+    drawTile(tft, 0, 3, L.tileTouch, L.tileCal, pal.gridOuter, pal.gridLabel, tileBg);
+    drawTile(tft, 1, 3, L.tileWifiAp, L.tileSetup, pal.proxRing, pal.proxRing, tileBg);
+    drawTile(tft, 2, 3, L.tileReturn, L.radar, pal.sweepLead, pal.sweepLead, retBg);
 }
 
 MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMuted, TFT_eSPI& tft) {
@@ -174,7 +184,7 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
 
     int idx = hitRow * COLS + hitCol;
     switch (idx) {
-        case 0: // THEME
+        case 0: // THEME (instant live preview!)
             settings.theme = static_cast<uint8_t>((settings.theme + 1) % THEME_COUNT);
             draw(tft, settings, tempMuted);
             return MENU_CHANGED_DISPLAY;
@@ -186,27 +196,25 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
             settings.altFilter = static_cast<uint8_t>((settings.altFilter + 1) % FILTER_COUNT);
             draw(tft, settings, tempMuted);
             return MENU_CHANGED_FEED;
-        case 3: // AUDIO toggle
+        case 3: // AUDIO
             if (!settings.audioEnabled) {
                 settings.audioEnabled = true;
                 tempMuted = false;
                 draw(tft, settings, tempMuted);
                 return MENU_AUDIO_TEST;
-            } else {
-                tempMuted = !tempMuted;
-                draw(tft, settings, tempMuted);
-                return tempMuted ? MENU_NONE : MENU_AUDIO_TEST;
             }
-        case 4: { // BRIGHTNESS step (25 -> 50 -> 75 -> 100)
-            if (settings.brightness < 100)      settings.brightness = 130;
-            else if (settings.brightness < 165) settings.brightness = 195;
-            else if (settings.brightness < 230) settings.brightness = 255;
-            else                                settings.brightness = 64;
+            tempMuted = !tempMuted;
+            draw(tft, settings, tempMuted);
+            return tempMuted ? MENU_NONE : MENU_AUDIO_TEST;
+        case 4: // BRIGHTNESS (perceptual curve: 10% -> 27% -> 57% -> 100%)
+            if (settings.brightness < 50)       settings.brightness = 70;
+            else if (settings.brightness < 110) settings.brightness = 145;
+            else if (settings.brightness < 210) settings.brightness = 255;
+            else                                settings.brightness = 25;
             settings.autoBrightness = false;
             draw(tft, settings, tempMuted);
             return MENU_CHANGED_DISPLAY;
-        }
-        case 5: // INVERT colors
+        case 5: // INVERT
             settings.invertColors = !settings.invertColors;
             tft.invertDisplay(settings.invertColors);
             draw(tft, settings, tempMuted);
@@ -215,11 +223,11 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
             settings.headingUp = !settings.headingUp;
             draw(tft, settings, tempMuted);
             return MENU_CHANGED_FEED;
-        case 7: // LANGUAGE
+        case 7: // LANGUAGE (translates entire Settings screen immediately!)
             settings.language = static_cast<uint8_t>((settings.language + 1) % LANG_COUNT);
             draw(tft, settings, tempMuted);
             return MENU_CHANGED_DISPLAY;
-        case 8: // DEMO mode
+        case 8: // DEMO
             settings.demoMode = !settings.demoMode;
             draw(tft, settings, tempMuted);
             return MENU_CHANGED_FEED;

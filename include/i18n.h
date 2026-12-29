@@ -47,6 +47,31 @@ struct LangStrings {
     const char* calDone;
     const char* calTimeout;
     const char* calFailed;
+    // Settings Menu & First-Boot Strings
+    const char* settingsTitle;
+    const char* offlineHint;
+    const char* tileTheme;
+    const char* tileUnits;
+    const char* tileFilter;
+    const char* tileAudio;
+    const char* tileBright;
+    const char* tileInvert;
+    const char* tileHdgUp;
+    const char* tileLang;
+    const char* tileDemo;
+    const char* tileTouch;
+    const char* tileCal;
+    const char* tileWifiAp;
+    const char* tileSetup;
+    const char* tileReturn;
+    const char* onTxt;
+    const char* offTxt;
+    const char* mutedTxt;
+    const char* cancelBack;
+    const char* fbPrompt;
+    const char* fbOpt1;
+    const char* fbOpt2;
+    const char* fbOpt3;
 };
 
 inline const LangStrings& i18n(uint8_t lang) {
@@ -62,7 +87,12 @@ inline const LangStrings& i18n(uint8_t lang) {
             "QUIET",
             "ALL", "AIR", "<10K", "28K+", "MIL", "WATCH",
             "GREEN", "AMBER", "CYAN", "STEALTH", "NIGHT",
-            "TOUCH CALIBRATION", "Tap crosshair center", "CALIBRATION SAVED!", "TIMED OUT", "BAD SPAN - RETRY"
+            "TOUCH CALIBRATION", "Tap crosshair center", "CALIBRATION SAVED!", "TIMED OUT", "BAD SPAN - RETRY",
+            "SETTINGS", "OFFLINE - tap SETUP",
+            "THEME", "UNITS", "FILTER", "AUDIO", "BRIGHT", "INVERT",
+            "HDG-UP", "LANG", "DEMO", "TOUCH", "CAL", "WI-FI AP", "SETUP", "RETURN",
+            "ON", "OFF", "MUTED", "CANCEL / BACK",
+            "Choose how to start:", "1. WI-FI HOTSPOT SETUP", "2. ON-DEVICE SETTINGS", "3. TRY DEMO MODE"
         },
         // LANG_ES — Spanish
         {
@@ -75,7 +105,12 @@ inline const LangStrings& i18n(uint8_t lang) {
             "SILENC",
             "TODO", "AIRE", "<10K", "28K+", "MIL", "LISTA",
             "VERDE", "AMBAR", "CIAN", "SIGILO", "NOCHE",
-            "CALIBRAR TACTIL", "Toca la cruz", "CALIBRACION LISTA!", "TIEMPO AGOTADO", "RANGO INVALIDO"
+            "CALIBRAR TACTIL", "Toca la cruz", "CALIBRACION LISTA!", "TIEMPO AGOTADO", "RANGO INVALIDO",
+            "AJUSTES", "SIN RED - toca AP",
+            "TEMA", "UNID", "FILTRO", "AUDIO", "BRILLO", "INVERT",
+            "RUM-AR", "IDIOMA", "DEMO", "TACTIL", "CAL", "WI-FI AP", "CONFIG", "VOLVER",
+            "SI", "NO", "MUDO", "CANCELAR / VOLVER",
+            "Elige como iniciar:", "1. CONFIG WI-FI AP", "2. AJUSTES PANTALLA", "3. MODO DEMO"
         },
         // LANG_FR — French
         {
@@ -88,7 +123,12 @@ inline const LangStrings& i18n(uint8_t lang) {
             "CALME",
             "TOUS", "VOL", "<10K", "28K+", "MIL", "SUIVI",
             "VERT", "AMBRE", "CYAN", "FURTIF", "NUIT",
-            "CALIBRAGE TACTILE", "Touchez la croix", "CALIBRAGE ENREGISTRE", "DELAI EXPIRE", "PLAGE INVALIDE"
+            "CALIBRAGE TACTILE", "Touchez la croix", "CALIBRAGE ENREGISTRE", "DELAI EXPIRE", "PLAGE INVALIDE",
+            "REGLAGES", "HORS LIGNE - AP",
+            "THEME", "UNITES", "FILTRE", "AUDIO", "LUMIN", "INVERT",
+            "CAP-HT", "LANGUE", "DEMO", "TACTIL", "CAL", "WI-FI AP", "CONFIG", "RETOUR",
+            "OUI", "NON", "MUET", "ANNULER / RETOUR",
+            "Choisir le demarrage:", "1. HOTSPOT WI-FI", "2. REGLAGES ECRAN", "3. MODE DEMO"
         },
         // LANG_DE — German
         {
@@ -101,8 +141,29 @@ inline const LangStrings& i18n(uint8_t lang) {
             "RUHE",
             "ALLE", "LUFT", "<10K", "28K+", "MIL", "LISTE",
             "GRUEN", "BERNST", "CYAN", "TARN", "NACHT",
-            "TOUCH KALIBRIERUNG", "Kreuz antippen", "KALIBRIERUNG OK!", "ZEIT ABGELAUFEN", "UNGUELTIGER BEREICH"
+            "TOUCH KALIBRIERUNG", "Kreuz antippen", "KALIBRIERUNG OK!", "ZEIT ABGELAUFEN", "UNGUELTIGER BEREICH",
+            "EINSTELL.", "OFFLINE - WLAN AP",
+            "THEMA", "EINH.", "FILTER", "TON", "HELL", "INVERT",
+            "KURS-O", "SPR.", "DEMO", "TOUCH", "KAL", "WLAN AP", "SETUP", "ZURUCK",
+            "AN", "AUS", "STUMM", "ABBRECHEN / ZURUCK",
+            "Startoption wahlen:", "1. WLAN HOTSPOT", "2. GERATE-MENUE", "3. DEMO MODUS"
         }
     };
     return TABLE[(lang < LANG_COUNT) ? lang : LANG_EN];
+}
+
+inline ThemePalette themePaletteFor(uint8_t theme) {
+    switch (theme) {
+        case THEME_AMBER:
+            return {0x6120, 0x8240, 0xC480, 0x4120, 0x6120, 0x8240, 0xC480, 0xFC00, 0x6120, 0xFFE0};
+        case THEME_CYAN:
+            return {0x0255, 0x0375, 0x05BF, 0x012A, 0x0255, 0x0375, 0x05BF, 0x07FF, 0x0255, 0xFC00};
+        case THEME_STEALTH:
+            return {0x2104, 0x4208, 0x630C, 0x2104, 0x3186, 0x4208, 0x630C, 0x8410, 0x2104, 0xFC00};
+        case THEME_NIGHT:
+            return {0x2000, 0x4000, 0x8000, 0x2000, 0x4000, 0x6000, 0x8000, 0xC000, 0x4000, 0xF800};
+        case THEME_GREEN:
+        default:
+            return {0x0240, 0x0480, 0x05A0, 0x0120, 0x0240, 0x0360, 0x05A0, 0x07E0, 0x0240, 0xFFE0};
+    }
 }

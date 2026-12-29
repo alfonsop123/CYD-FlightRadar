@@ -89,6 +89,11 @@ private:
     char     _toastText[28] = {0};
     uint32_t _toastUntilMs  = 0;
 
+    // Brief visual tap ripple on radar for unmistakable touch feedback
+    int16_t  _tapRippleX       = -1;
+    int16_t  _tapRippleY       = -1;
+    uint32_t _tapRippleUntilMs = 0;
+
     // Sidebar render cache (eliminates 1 Hz full-panel flicker)
     uint16_t  _lastCount        = 0xFFFF;
     uint16_t  _lastRadiusNm     = 0xFFFF;
