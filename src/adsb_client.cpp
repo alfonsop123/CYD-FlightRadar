@@ -60,7 +60,7 @@ private:
                 size_t toRead = (static_cast<size_t>(avail) < sizeof(_buf))
                                     ? static_cast<size_t>(avail)
                                     : sizeof(_buf);
-                int n = _src.read(_buf, toRead);
+                int n = static_cast<int>(_src.readBytes(_buf, toRead));
                 if (n > 0) {
                     _len = static_cast<size_t>(n);
                     return true;
