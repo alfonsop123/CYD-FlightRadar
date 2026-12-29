@@ -6,6 +6,10 @@
 enum UiAction : uint8_t {
     UI_ACTION_NONE = 0,
     UI_ACTION_CYCLE_RADIUS,
+    UI_ACTION_CYCLE_FILTER,
+    UI_ACTION_TOGGLE_UNITS,
+    UI_ACTION_CYCLE_THEME,
+    UI_ACTION_TOGGLE_MUTE,
     UI_ACTION_OPEN_CONFIG,
     UI_ACTION_TARGET_SELECTED,
     UI_ACTION_TARGET_CLEARED
@@ -15,65 +19,125 @@ class RadarUI {
 public:
     explicit RadarUI(TFT_eSPI& tft);
 
-    // Allocates the 220x220 8-bit offscreen sprite BEFORE Wi-Fi/TLS allocates heap.
-    // Returns true if the sprite buffer was allocated successfully.
     bool begin(const AppSettings& settings);
 
-    // Applies rotation and color inversion changes live.
+    // Applies rotation, color inversion, language, theme palette, and parses airport markers.
     void applyDisplaySettings(const AppSettings& settings);
 
-    // Redraws the full screen frame (static chrome + sidebar).
-    void drawStaticFrame(const AppSettings& settings);
+    // Overrides active theme temporarily (used by Quiet Hours Night Mode) without overwriting NVS.
+    void setActiveTheme(uint8_t theme);
 
-    // Renders a single smooth radar sweep frame + updates sidebar when changed.
-    void render(const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs);
+    void drawStaticFrame(const AppSettings& settings, bool isMuted);
 
-    // Processes a screen-coordinate touch tap and returns any triggered action.
-    UiAction handleTap(int16_t sx, int16_t sy, const RadarSnapshot& snapshot, const AppSettings& settings);
+    void render(const RadarSnapshot& snapshot, const AppSettings& settings,
+                bool quietActive, bool isMuted, bool sdMounted, uint32_t nowMs);
 
-    // Clears any locked target.
+    void showToast(const char* text, uint32_t nowMs, uint32_t durationMs = 1400UL);
+
+    UiAction handleTouch(bool isLongPress, int16_t sx, int16_t sy,
+                         const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs);
+
     void clearSelection();
 
-    // Renders a brief status/boot banner.
-    void drawSplash(const char* subtitle);
+    const char* lockedCallsign() const { return _hasLock ? _lockedCallsign : nullptr; }
+    const char* lockedHex() const      { return _hasLock ? _lockedHex : nullptr; }
 
-    // Renders the AP captive portal instructions screen.
+    void drawSplash(const char* subtitle);
     void drawPortalScreen(const char* apSsid, const char* apIp, bool isFirstBoot);
 
 private:
-    TFT_eSPI&   _tft;
-    TFT_eSprite _sprite;
-    bool        _spriteOk = false;
+    struct TrailPoint {
+        float eastNm;
+        float northNm;
+    };
+
+    struct TrailTrack {
+        char       hex[8];
+        TrailPoint pts[TRAIL_POINTS];
+        uint8_t    count;
+        uint8_t    head;
+        uint32_t   lastSeenMs;
+        bool       visible;  // Cached once per update/filter check (O(1) trail draw)
+    };
+
+    TFT_eSPI&     _tft;
+    TFT_eSprite   _sprite;
+    ThemePalette  _palette;
+    uint8_t       _activeTheme = THEME_GREEN;
+    bool          _spriteOk    = false;
+
+    float         _sinLut[360];
+    float         _cosLut[360];
+
+    AirportMarker _airports[MAX_AIRPORTS];
+    TrailTrack    _trails[MAX_AIRCRAFT];
+    uint32_t      _lastTrailStamp = 0;
 
     float    _sweepAngleDeg = 0.0f;
+    float    _mapRotationDeg = 0.0f;  // Non-zero in Heading-Up mode
     uint32_t _lastFrameMs   = 0;
     uint32_t _lastSidebarMs = 0;
 
-    char     _lockedHex[8]  = {0};
-    bool     _hasLock       = false;
-    bool     _sidebarDirty  = true;
+    char     _lockedHex[8]       = {0};
+    char     _lockedCallsign[10] = {0};
+    uint32_t _lockedLastSeenMs   = 0;
+    bool     _hasLock            = false;
+    bool     _sidebarDirty       = true;
+    bool     _buttonsDirty       = true;
 
-    // Last rendered sidebar cache to avoid flicker/unnecessary SPI transfers
+    char     _toastText[28] = {0};
+    uint32_t _toastUntilMs  = 0;
+
+    // Sidebar render cache (eliminates 1 Hz full-panel flicker)
     uint16_t  _lastCount        = 0xFFFF;
     uint16_t  _lastRadiusNm     = 0xFFFF;
     uint8_t   _lastUnits        = 0xFF;
+    uint8_t   _lastLang         = 0xFF;
+    uint8_t   _lastTheme        = 0xFF;
+    uint8_t   _lastFilter       = 0xFF;
+    int32_t   _lastMinAlt       = -1;
+    int32_t   _lastMaxAlt       = -1;
+    int8_t    _lastRssi         = 0;
     NetStatus _lastStatus       = NET_IDLE;
     uint32_t  _lastUpdateStamp  = 0xFFFFFFFF;
     char      _lastLockedHex[8] = {0};
+    char      _lastInfoKey[24]  = {0};
+    bool      _lastProxActive   = false;
+    bool      _lastQuietActive  = false;
+    bool      _lastMuted        = false;
+    bool      _lastSdMounted    = false;
 
-    // Coordinate projection helper: polar (bearingDeg, distanceNm) -> sprite (x, y)
-    void projectToSprite(float bearingDeg, float distanceNm, uint16_t radiusNm, int16_t& x, int16_t& y) const;
+    void initTrigLut();
+    void loadPalette(uint8_t theme);
+    void parseAirports(const AppSettings& settings);
+    void fastSinCos(float deg, float& s, float& c) const;
+    bool matchesFilter(const AircraftData& ac, const AppSettings& settings) const;
 
-    // Color lookup by altitude / ground / emergency
+    void updateTrails(const RadarSnapshot& snapshot, const AppSettings& settings);
+    void computeAircraftSpritePos(const AircraftData& ac, const AppSettings& settings,
+                                  uint32_t lastUpdateMs, uint32_t nowMs, float scale,
+                                  int16_t& x, int16_t& y) const;
+
     uint16_t altitudeColor(const AircraftData& ac, bool blinkOn) const;
 
-    // Sub-renderers
-    void drawRadarFrame(const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs);
-    void drawSweepBeam();
-    void drawRingsAndCrosshairs(const AppSettings& settings);
-    void drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettings& settings, bool blinkOn);
+    void rotatePoint(float eastNm, float northNm, float& outX, float& outY) const;
+    void drawRadarFrame(const RadarSnapshot& snapshot, const AppSettings& settings,
+                        bool quietActive, uint32_t nowMs);
+    void drawSweepFan();
+    void drawRingsAndCrosshairs(const AppSettings& settings, bool proxActive,
+                                bool quietActive, bool blinkOn);
+    void drawAirports(const AppSettings& settings, float scale);
+    void drawTrails(const AppSettings& settings, float scale);
+    void drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettings& settings,
+                             uint32_t nowMs, float scale, bool blinkOn);
     void drawRadarOverlayMessage(const char* line1, const char* line2, uint16_t color);
-    void drawSidebar(const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs);
-    void drawButtons(const AppSettings& settings, bool highlightRange = false, bool highlightCfg = false);
+    void drawWifiBars(int16_t x, int16_t y, int8_t rssi, NetStatus status);
+    void drawSidebar(const RadarSnapshot& snapshot, const AppSettings& settings,
+                     bool quietActive, bool sdMounted, uint32_t nowMs, bool proxActive, bool isStale);
+    void drawAgeLineOnly(const RadarSnapshot& snapshot, const AppSettings& settings,
+                         uint32_t nowMs, bool isStale);
+    void drawButtons(const AppSettings& settings, bool isMuted,
+                     bool highlightRange = false, bool highlightCfg = false);
     void drawGearIcon(int16_t cx, int16_t cy, uint16_t color, uint16_t bg);
+    void drawMuteIcon(int16_t cx, int16_t cy, bool isMuted, uint16_t color, uint16_t bg);
 };

@@ -8,27 +8,106 @@
 #include <cstring>
 #include <strings.h>
 
+#include "audio_alerts.h"
 #include "settings.h"
 
 namespace {
 
-constexpr double DEG_TO_RAD_D = 0.017453292519943295;
-constexpr double RAD_TO_DEG_D = 57.29577951308232;
-constexpr float  MAX_SEEN_POS_SEC = 120.0f;
+constexpr double DEG_TO_RAD_D      = 0.017453292519943295;
+constexpr double RAD_TO_DEG_D      = 57.29577951308232;
+constexpr float  MAX_SEEN_POS_SEC  = 120.0f;
+constexpr size_t ROUTE_CACHE_SIZE  = 8;
 
-SemaphoreHandle_t s_mutex = nullptr;
-TaskHandle_t      s_taskHandle = nullptr;
+// ---------------------------------------------------------------------------
+// Buffered Stream Wrapper (eliminates 1-byte-at-a-time TLS reads in ArduinoJson)
+// ---------------------------------------------------------------------------
+class BufferedStream : public Stream {
+public:
+    explicit BufferedStream(Stream& src, uint32_t timeoutMs = 5000UL)
+        : _src(src), _timeoutMs(timeoutMs) {}
+
+    void setConnectedCheck(WiFiClient* client) { _client = client; }
+
+    int available() override {
+        return static_cast<int>(_len - _pos) + _src.available();
+    }
+
+    int read() override {
+        if (_pos < _len) {
+            return _buf[_pos++];
+        }
+        return fill() ? _buf[_pos++] : -1;
+    }
+
+    int peek() override {
+        if (_pos < _len) {
+            return _buf[_pos];
+        }
+        return fill() ? _buf[_pos] : -1;
+    }
+
+    void flush() override {}
+    size_t write(uint8_t) override { return 0; }
+
+private:
+    bool fill() {
+        _pos = 0;
+        _len = 0;
+        uint32_t startMs = millis();
+        while ((millis() - startMs) < _timeoutMs) {
+            int avail = _src.available();
+            if (avail > 0) {
+                size_t toRead = (static_cast<size_t>(avail) < sizeof(_buf))
+                                    ? static_cast<size_t>(avail)
+                                    : sizeof(_buf);
+                int n = _src.read(_buf, toRead);
+                if (n > 0) {
+                    _len = static_cast<size_t>(n);
+                    return true;
+                }
+            }
+            if (_client && !_client->connected() && _src.available() <= 0) {
+                return false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+        return false;
+    }
+
+    Stream&     _src;
+    WiFiClient* _client = nullptr;
+    uint32_t    _timeoutMs;
+    uint8_t     _buf[512];
+    size_t      _pos = 0;
+    size_t      _len = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Module State
+// ---------------------------------------------------------------------------
+SemaphoreHandle_t s_mutex        = nullptr;
+TaskHandle_t      s_taskHandle   = nullptr;
 AppSettings       s_activeSettings;
 RadarSnapshot     s_snapshot;
-RadarSnapshot     s_workSnapshot;  // Accessed only from Core 0 fetch task
-volatile bool     s_paused = false;
+RadarSnapshot     s_workSnapshot;  // Accessed exclusively by Core 0 fetch task
+
+volatile uint32_t s_settingsEpoch = 1;
+volatile bool     s_paused        = false;
+volatile bool     s_inFetch       = false;
+volatile bool     s_forceRefresh  = false;
+
+char              s_pendingCallsign[10] = {0};
+char              s_pendingHex[8]       = {0};
+volatile bool     s_infoPending         = false;
+
+RouteInfo         s_routeCache[ROUTE_CACHE_SIZE];
+uint8_t           s_routeCacheNext = 0;
 
 void trimCopy(char* dst, size_t dstSize, const char* src) {
     if (!dst || dstSize == 0) return;
     dst[0] = '\0';
     if (!src) return;
 
-    // Skip leading whitespace
     while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') {
         ++src;
     }
@@ -37,7 +116,6 @@ void trimCopy(char* dst, size_t dstSize, const char* src) {
     while (*src && len + 1 < dstSize) {
         dst[len++] = *src++;
     }
-    // Trim trailing whitespace
     while (len > 0 && (dst[len - 1] == ' ' || dst[len - 1] == '\t' ||
                        dst[len - 1] == '\r' || dst[len - 1] == '\n')) {
         --len;
@@ -51,6 +129,24 @@ void upperInPlace(char* s) {
             *s = static_cast<char>(*s - 32);
         }
     }
+}
+
+uint8_t parseCategory(const char* catStr) {
+    if (!catStr || catStr[0] == '\0') return CAT_UNKNOWN;
+    char g = catStr[0];
+    char n = catStr[1];
+    if (g >= 'a' && g <= 'z') g = static_cast<char>(g - 32);
+
+    if (g == 'A') {
+        if (n == '1' || n == '2') return CAT_LIGHT;
+        if (n == '3')             return CAT_JET;
+        if (n == '4' || n == '5') return CAT_HEAVY;
+        if (n == '7')             return CAT_ROTOR;
+        return CAT_JET;
+    }
+    if (g == 'B') return CAT_SPECIAL;
+    if (g == 'C') return CAT_GROUND;
+    return CAT_UNKNOWN;
 }
 
 void computeDistanceAndBearing(double lat1, double lon1, double lat2, double lon2,
@@ -75,6 +171,14 @@ void computeDistanceAndBearing(double lat1, double lon1, double lat2, double lon
     outBearingDeg = static_cast<float>(brng);
 }
 
+// Positive when aircraft velocity vector moves closer to home center
+bool isApproachingHome(float bearingDeg, float headingDeg, float speedKt, bool hasHeading, bool onGround) {
+    if (onGround || !hasHeading || speedKt < 20.0f) return false;
+    // Vector from aircraft toward home is bearing + 180 deg
+    double diff = (headingDeg - (bearingDeg + 180.0f)) * DEG_TO_RAD_D;
+    return cos(diff) > 0.25;
+}
+
 bool isEmergencyAircraft(const char* squawk, const char* emergStr) {
     if (squawk && squawk[0] != '\0') {
         if (strcmp(squawk, "7700") == 0 ||
@@ -89,8 +193,18 @@ bool isEmergencyAircraft(const char* squawk, const char* emergStr) {
     return false;
 }
 
-// Maintains `arr[0..count-1]` sorted ascending by distanceNm, keeping only
-// the closest MAX_AIRCRAFT entries with zero extra temporary buffer RAM.
+bool isAlnumId(const char* s, size_t minLen, size_t maxLen) {
+    if (!s || s[0] == '\0' || strcmp(s, "UNKNOWN") == 0) return false;
+    size_t len = strlen(s);
+    if (len < minLen || len > maxLen) return false;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!ok) return false;
+    }
+    return true;
+}
+
 void insertClosest(AircraftData* arr, uint16_t& count, const AircraftData& candidate) {
     if (count == MAX_AIRCRAFT && candidate.distanceNm >= arr[MAX_AIRCRAFT - 1].distanceNm) {
         return;
@@ -109,7 +223,7 @@ void insertClosest(AircraftData* arr, uint16_t& count, const AircraftData& candi
     }
 }
 
-void buildRequestUrl(const AppSettings& s, char* outUrl, size_t outSize) {
+void buildRequestUrl(const AppSettings& s, bool useAdsbFiV3, char* outUrl, size_t outSize) {
     outUrl[0] = '\0';
     switch (s.sourceMode) {
         case SOURCE_ADSB_LOL:
@@ -120,7 +234,9 @@ void buildRequestUrl(const AppSettings& s, char* outUrl, size_t outSize) {
             break;
         case SOURCE_ADSB_FI:
         default:
-            snprintf(outUrl, outSize, ADSB_FI_URL_FMT, s.homeLat, s.homeLon, s.radiusNm);
+            snprintf(outUrl, outSize,
+                     useAdsbFiV3 ? ADSB_FI_V3_URL_FMT : ADSB_FI_URL_FMT,
+                     s.homeLat, s.homeLon, s.radiusNm);
             break;
     }
 }
@@ -139,12 +255,52 @@ void buildFilterObject(JsonObject obj) {
     obj["track"]     = true;
     obj["squawk"]    = true;
     obj["emergency"] = true;
+    obj["category"]  = true;
+    obj["dbFlags"]   = true;
     obj["seen_pos"]  = true;
 }
 
-void commitSnapshot(const RadarSnapshot& src) {
+bool findCachedInfo(const char* callsign, const char* hex, RouteInfo& out) {
+    for (size_t i = 0; i < ROUTE_CACHE_SIZE; ++i) {
+        if (!s_routeCache[i].fetched) continue;
+        bool csMatch  = (callsign && callsign[0] != '\0' && strcmp(s_routeCache[i].callsign, callsign) == 0);
+        bool hexMatch = (hex && hex[0] != '\0' && strcmp(s_routeCache[i].hex, hex) == 0);
+        if (csMatch || hexMatch) {
+            out = s_routeCache[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+void storeCachedInfo(const RouteInfo& info) {
+    for (size_t i = 0; i < ROUTE_CACHE_SIZE; ++i) {
+        if (info.hex[0] != '\0' && strcmp(s_routeCache[i].hex, info.hex) == 0) {
+            s_routeCache[i] = info;
+            return;
+        }
+    }
+    s_routeCache[s_routeCacheNext] = info;
+    s_routeCacheNext = static_cast<uint8_t>((s_routeCacheNext + 1) % ROUTE_CACHE_SIZE);
+}
+
+void setSnapshotRoute(const RouteInfo& info) {
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        s_snapshot = src;
+        s_snapshot.route = info;
+        ++s_snapshot.seq;
+        xSemaphoreGive(s_mutex);
+    }
+}
+
+void commitSnapshot(const RadarSnapshot& src, uint32_t expectedEpoch) {
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (s_settingsEpoch == expectedEpoch) {
+            RouteInfo preserveRoute = s_snapshot.route;
+            uint32_t nextSeq = s_snapshot.seq + 1;
+            s_snapshot = src;
+            s_snapshot.route = preserveRoute;
+            s_snapshot.seq   = nextSeq;
+        }
         xSemaphoreGive(s_mutex);
     }
 }
@@ -153,12 +309,241 @@ void setStatusOnly(NetStatus status, int16_t httpCode = 0) {
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         s_snapshot.status        = status;
         s_snapshot.lastHttpCode  = httpCode;
+        s_snapshot.wifiRssi      = (WiFi.status() == WL_CONNECTED) ? static_cast<int8_t>(WiFi.RSSI()) : -127;
         s_snapshot.freeHeapBytes = ESP.getFreeHeap();
+        ++s_snapshot.seq;
         xSemaphoreGive(s_mutex);
     }
 }
 
-uint32_t performFetch(const AppSettings& settings) {
+// ---------------------------------------------------------------------------
+// Simulated Demo Traffic Generator (zero Wi-Fi or coordinates required)
+// ---------------------------------------------------------------------------
+void generateDemoSnapshot(const AppSettings& settings, uint32_t expectedEpoch) {
+    struct DemoSpec {
+        const char* hex;
+        const char* callsign;
+        const char* type;
+        const char* squawk;
+        float       startBrg;
+        float       distFrac;
+        float       hdg;
+        float       spdKt;
+        int32_t     altFt;
+        int16_t     vs;
+        uint8_t     cat;
+        uint8_t     dbFlags;
+        bool        onGround;
+        bool        emergency;
+    };
+
+    static const DemoSpec SPECS[] = {
+        {"DM0001", "DEMO101", "B738", "2412",  35.0f, 0.16f, 215.0f, 260.0f,  4200,  -750, CAT_JET,   0, false, false},
+        {"DM0002", "DEMO204", "A359", "3105", 120.0f, 0.48f, 290.0f, 485.0f, 36000,     0, CAT_HEAVY, 0, false, false},
+        {"DM0003", "HELI07",  "EC35", "1200", 250.0f, 0.24f,  60.0f, 118.0f,  1800,   200, CAT_ROTOR, 0, false, false},
+        {"DM0004", "RCH44",   "C17",  "4521", 310.0f, 0.62f, 130.0f, 420.0f, 29500,  -300, CAT_HEAVY, DBFLAG_MILITARY, false, false},
+        {"DM0005", "N172DM",  "C172", "1200", 195.0f, 0.34f,  10.0f, 105.0f,  3500,   450, CAT_LIGHT, 0, false, false},
+        {"DM0006", "DEMO88",  "A320", "5102",  75.0f, 0.72f, 240.0f, 410.0f, 22400,  1400, CAT_JET,   0, false, false},
+        {"DM0007", "DEMO55",  "B789", "2034", 215.0f, 0.80f,  45.0f, 498.0f, 39000,     0, CAT_HEAVY, 0, false, false},
+        {"DM0008", "TWR01",   "B737", "1000",   5.0f, 0.08f,  90.0f,  12.0f,     0,     0, CAT_JET,   0, true,  false},
+        {"DM0009", "DEMO312", "E190", "6320", 345.0f, 0.56f, 185.0f, 345.0f, 14800, -1100, CAT_JET,   0, false, false},
+        {"DM0010", "VIPER2",  "T38",  "0412", 155.0f, 0.42f, 330.0f, 460.0f, 19200,  2200, CAT_LIGHT, DBFLAG_MILITARY, false, false},
+        {"DM0011", "DEMO77",  "A20N", "7700", 285.0f, 0.66f, 105.0f, 310.0f,  9500, -1500, CAT_JET,   0, false, true},
+    };
+    constexpr size_t SPEC_COUNT = sizeof(SPECS) / sizeof(SPECS[0]);
+
+    uint32_t nowMs = millis();
+    float tSec = static_cast<float>(nowMs % 360000UL) * 0.001f;
+    float maxR = static_cast<float>(settings.radiusNm);
+
+    memset(&s_workSnapshot, 0, sizeof(s_workSnapshot));
+    s_workSnapshot.closestAirborneIdx = -1;
+    uint16_t kept = 0;
+
+    for (size_t i = 0; i < SPEC_COUNT; ++i) {
+        const DemoSpec& d = SPECS[i];
+        float bRad = d.startBrg * static_cast<float>(DEG_TO_RAD_D);
+        float hRad = d.hdg * static_cast<float>(DEG_TO_RAD_D);
+        float east  = (d.distFrac * maxR) * sinf(bRad);
+        float north = (d.distFrac * maxR) * cosf(bRad);
+
+        if (!d.onGround) {
+            // Wrap traffic cleanly across a circular sector so radar stays lively
+            float travel = (d.spdKt / 3600.0f) * tSec * 3.0f;
+            float span = maxR * 1.9f;
+            float cycle = fmodf(travel, span);
+            east  += sinf(hRad) * (cycle - maxR * 0.45f);
+            north += cosf(hRad) * (cycle - maxR * 0.45f);
+        }
+
+        float dist = sqrtf(east * east + north * north);
+        if (dist > maxR) continue;
+        float brg = atan2f(east, north) * static_cast<float>(RAD_TO_DEG_D);
+        if (brg < 0.0f) brg += 360.0f;
+
+        AircraftData ac;
+        memset(&ac, 0, sizeof(ac));
+        strlcpy(ac.hex, d.hex, sizeof(ac.hex));
+        strlcpy(ac.callsign, d.callsign, sizeof(ac.callsign));
+        strlcpy(ac.type, d.type, sizeof(ac.type));
+        strlcpy(ac.squawk, d.squawk, sizeof(ac.squawk));
+        ac.distanceNm  = dist;
+        ac.bearingDeg  = brg;
+        ac.headingDeg  = d.hdg;
+        ac.speedKt     = d.spdKt;
+        ac.altitudeFt  = d.altFt;
+        ac.vertRateFpm = d.vs;
+        ac.category    = d.cat;
+        ac.dbFlags     = d.dbFlags;
+        ac.onGround    = d.onGround;
+        ac.hasHeading  = true;
+        ac.approaching = isApproachingHome(brg, d.hdg, d.spdKt, true, d.onGround);
+        ac.watched     = AudioAlerts::matchesWatchlist(ac, settings.watchlist);
+        ac.emergency   = d.emergency;
+
+        if (ac.dbFlags & DBFLAG_MILITARY) ++s_workSnapshot.milCount;
+        if (ac.watched) ++s_workSnapshot.watchCount;
+        insertClosest(s_workSnapshot.aircraft, kept, ac);
+    }
+
+    for (uint16_t i = 0; i < kept; ++i) {
+        if (s_workSnapshot.aircraft[i].emergency) s_workSnapshot.anyEmergency = true;
+        if (s_workSnapshot.closestAirborneIdx < 0 && !s_workSnapshot.aircraft[i].onGround) {
+            s_workSnapshot.closestAirborneIdx = static_cast<int16_t>(i);
+        }
+    }
+
+    s_workSnapshot.count         = kept;
+    s_workSnapshot.totalInRange  = kept;
+    s_workSnapshot.status        = NET_DEMO;
+    s_workSnapshot.lastHttpCode  = 200;
+    s_workSnapshot.lastUpdateMs  = nowMs;
+    s_workSnapshot.wifiRssi      = -52;
+    s_workSnapshot.freeHeapBytes = ESP.getFreeHeap();
+
+    commitSnapshot(s_workSnapshot, expectedEpoch);
+}
+
+// ---------------------------------------------------------------------------
+// Async Route / Airline Lookup with Aircraft Model Fallback (api.adsbdb.com)
+// ---------------------------------------------------------------------------
+void performTargetInfoLookup(const char* callsign, const char* hex) {
+    if (WiFi.status() != WL_CONNECTED) return;
+
+    RouteInfo info;
+    memset(&info, 0, sizeof(info));
+    strlcpy(info.callsign, callsign ? callsign : "", sizeof(info.callsign));
+    strlcpy(info.hex, hex ? hex : "", sizeof(info.hex));
+
+    if (findCachedInfo(info.callsign, info.hex, info)) {
+        setSnapshotRoute(info);
+        return;
+    }
+
+    // 1. Try commercial route lookup by callsign first
+    if (isAlnumId(info.callsign, 3, 9)) {
+        char url[96];
+        snprintf(url, sizeof(url), ADSBDB_ROUTE_URL_FMT, info.callsign);
+
+        WiFiClientSecure secureClient;
+        secureClient.setInsecure();
+        secureClient.setTimeout(5);
+
+        HTTPClient http;
+        http.useHTTP10(true);
+        http.setConnectTimeout(4500);
+        http.setTimeout(5000);
+        http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
+
+        if (http.begin(secureClient, url)) {
+            int code = http.GET();
+            if (code == HTTP_CODE_OK) {
+                JsonDocument filter;
+                JsonObject fr = filter["response"]["flightroute"].to<JsonObject>();
+                fr["origin"]["iata_code"]      = true;
+                fr["destination"]["iata_code"] = true;
+                fr["airline"]["name"]          = true;
+
+                BufferedStream bStream(http.getStream(), 4000UL);
+                bStream.setConnectedCheck(&secureClient);
+
+                JsonDocument doc;
+                DeserializationError err = deserializeJson(doc, bStream, DeserializationOption::Filter(filter));
+                if (!err) {
+                    JsonObject routeObj = doc["response"]["flightroute"];
+                    if (!routeObj.isNull()) {
+                        trimCopy(info.origin, sizeof(info.origin), routeObj["origin"]["iata_code"] | "");
+                        trimCopy(info.dest, sizeof(info.dest), routeObj["destination"]["iata_code"] | "");
+                        trimCopy(info.airline, sizeof(info.airline), routeObj["airline"]["name"] | "");
+                        info.found = (info.origin[0] != '\0' && info.dest[0] != '\0');
+                    }
+                }
+            }
+            http.end();
+        }
+    }
+
+    // 2. Fallback for GA / private / military aircraft: lookup model & operator by ICAO hex
+    if (!info.found && isAlnumId(info.hex, 6, 6)) {
+        char url[96];
+        snprintf(url, sizeof(url), ADSBDB_AIRCRAFT_URL_FMT, info.hex);
+
+        WiFiClientSecure secureClient;
+        secureClient.setInsecure();
+        secureClient.setTimeout(5);
+
+        HTTPClient http;
+        http.useHTTP10(true);
+        http.setConnectTimeout(4500);
+        http.setTimeout(5000);
+        http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
+
+        if (http.begin(secureClient, url)) {
+            int code = http.GET();
+            if (code == HTTP_CODE_OK) {
+                JsonDocument filter;
+                JsonObject acObj = filter["response"]["aircraft"].to<JsonObject>();
+                acObj["type"]             = true;
+                acObj["registered_owner"] = true;
+
+                BufferedStream bStream(http.getStream(), 4000UL);
+                bStream.setConnectedCheck(&secureClient);
+
+                JsonDocument doc;
+                DeserializationError err = deserializeJson(doc, bStream, DeserializationOption::Filter(filter));
+                if (!err) {
+                    JsonObject acRes = doc["response"]["aircraft"];
+                    if (!acRes.isNull()) {
+                        trimCopy(info.model, sizeof(info.model), acRes["type"] | "");
+                        trimCopy(info.airline, sizeof(info.airline), acRes["registered_owner"] | "");
+                        if (info.model[0] != '\0' || info.airline[0] != '\0') {
+                            info.found = true;
+                            info.isAircraftFallback = true;
+                        }
+                    }
+                }
+            }
+            http.end();
+        }
+    }
+
+    info.fetched = true;
+    storeCachedInfo(info);
+    setSnapshotRoute(info);
+    Serial.printf("[info] %s/%s -> found=%d route=%s>%s model=%s\n",
+                  info.callsign, info.hex, info.found ? 1 : 0,
+                  info.origin, info.dest, info.model);
+}
+
+// ---------------------------------------------------------------------------
+// Live ADS-B Feed Fetch (with automatic adsb.fi v2 -> v3 fallback)
+// ---------------------------------------------------------------------------
+uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
+    if (settings.demoMode) {
+        generateDemoSnapshot(settings, expectedEpoch);
+        return 3;  // Smooth periodic updates in demo mode
+    }
+
     uint32_t defaultWaitSec = settings.pollIntervalSec;
     if (defaultWaitSec < MIN_POLL_SEC) defaultWaitSec = MIN_POLL_SEC;
 
@@ -177,41 +562,57 @@ uint32_t performFetch(const AppSettings& settings) {
         return 5;
     }
 
-    char url[CUSTOM_URL_MAX_LEN + 64];
-    buildRequestUrl(settings, url, sizeof(url));
-
     setStatusOnly(NET_CONNECTING, 0);
     uint32_t startMs = millis();
 
-    bool isHttps = (strncasecmp(url, "https://", 8) == 0);
+    bool triedV3 = false;
+    int httpCode = -1;
     HTTPClient http;
-    // Force HTTP/1.0 so servers send unchunked responses for streaming ArduinoJson.
-    http.useHTTP10(true);
-    http.setConnectTimeout(8000);
-    http.setTimeout(10000);
-    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
-
     WiFiClient plainClient;
     WiFiClientSecure secureClient;
-    bool began = false;
+    WiFiClient* activeClient = nullptr;
 
-    if (isHttps) {
-        // Public ADS-B endpoints rotate certs frequently; skip CA pinning on MCU.
-        secureClient.setInsecure();
-        began = http.begin(secureClient, url);
-    } else {
-        began = http.begin(plainClient, url);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        char url[CUSTOM_URL_MAX_LEN + 64];
+        buildRequestUrl(settings, triedV3, url, sizeof(url));
+
+        bool isHttps = (strncasecmp(url, "https://", 8) == 0);
+        http.useHTTP10(true);
+        http.setConnectTimeout(8000);
+        http.setTimeout(10000);
+        http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+        http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
+
+        bool began = false;
+        if (isHttps) {
+            secureClient.setInsecure();
+            secureClient.setTimeout(7);
+            activeClient = &secureClient;
+            began = http.begin(secureClient, url);
+        } else {
+            plainClient.setTimeout(7);
+            activeClient = &plainClient;
+            began = http.begin(plainClient, url);
+        }
+
+        if (!began) {
+            Serial.println("[adsb] http.begin() failed");
+            setStatusOnly(NET_HTTP_ERROR, -1);
+            return defaultWaitSec;
+        }
+
+        http.addHeader("Accept", "application/json");
+        httpCode = http.GET();
+
+        // Automatic adsb.fi v2 -> v3 fallback if v2 endpoint is retired
+        if (settings.sourceMode == SOURCE_ADSB_FI && !triedV3 && (httpCode == 404 || httpCode == 410)) {
+            Serial.printf("[adsb] adsb.fi v2 returned %d, retrying v3...\n", httpCode);
+            http.end();
+            triedV3 = true;
+            continue;
+        }
+        break;
     }
-
-    if (!began) {
-        Serial.println("[adsb] http.begin() failed");
-        setStatusOnly(NET_HTTP_ERROR, -1);
-        return defaultWaitSec;
-    }
-
-    http.addHeader("Accept", "application/json");
-    int httpCode = http.GET();
 
     if (httpCode == 429) {
         Serial.println("[adsb] HTTP 429 rate limited; backing off 60s");
@@ -227,14 +628,15 @@ uint32_t performFetch(const AppSettings& settings) {
         return defaultWaitSec;
     }
 
-    // ArduinoJson v7 streaming filter: supports both "ac" (adsb.fi/adsb.lol)
-    // and "aircraft" (dump1090/tar1090 local aircraft.json).
     JsonDocument filter;
     buildFilterObject(filter["ac"][0].to<JsonObject>());
     buildFilterObject(filter["aircraft"][0].to<JsonObject>());
 
+    BufferedStream buffered(http.getStream(), 6000UL);
+    buffered.setConnectedCheck(activeClient);
+
     JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, http.getStream(),
+    DeserializationError err = deserializeJson(doc, buffered,
                                                DeserializationOption::Filter(filter));
     http.end();
 
@@ -242,6 +644,12 @@ uint32_t performFetch(const AppSettings& settings) {
         Serial.printf("[adsb] JSON parse error: %s\n", err.c_str());
         setStatusOnly(NET_JSON_ERROR, 200);
         return defaultWaitSec;
+    }
+
+    // Discard result if user changed radius/coords/source while fetch was in flight
+    if (s_settingsEpoch != expectedEpoch) {
+        Serial.println("[adsb] Discarded stale fetch after settings change");
+        return 0;
     }
 
     JsonArray acArray;
@@ -252,8 +660,11 @@ uint32_t performFetch(const AppSettings& settings) {
     }
 
     memset(&s_workSnapshot, 0, sizeof(s_workSnapshot));
-    uint16_t kept = 0;
-    uint16_t inRange = 0;
+    s_workSnapshot.closestAirborneIdx = -1;
+    uint16_t kept     = 0;
+    uint16_t inRange  = 0;
+    uint16_t milCnt   = 0;
+    uint16_t watchCnt = 0;
 
     if (!acArray.isNull()) {
         for (JsonObject obj : acArray) {
@@ -311,8 +722,10 @@ uint32_t performFetch(const AppSettings& settings) {
             ac.lon        = static_cast<float>(acLon);
             ac.distanceNm = distNm;
             ac.bearingDeg = bearingDeg;
+            ac.category   = parseCategory(obj["category"] | "");
+            ac.dbFlags    = static_cast<uint8_t>(obj["dbFlags"] | 0);
+            if (ac.dbFlags & DBFLAG_MILITARY) ++milCnt;
 
-            // Altitude can be numeric feet or literal "ground"
             if (obj["alt_baro"].is<const char*>()) {
                 const char* altStr = obj["alt_baro"].as<const char*>();
                 if (altStr && strcasecmp(altStr, "ground") == 0) {
@@ -346,6 +759,10 @@ uint32_t performFetch(const AppSettings& settings) {
                 ac.hasHeading = true;
             }
 
+            ac.approaching = isApproachingHome(ac.bearingDeg, ac.headingDeg, ac.speedKt, ac.hasHeading, ac.onGround);
+            ac.watched     = AudioAlerts::matchesWatchlist(ac, settings.watchlist);
+            if (ac.watched) ++watchCnt;
+
             const char* emergStr = obj["emergency"].is<const char*>() ? obj["emergency"].as<const char*>() : "";
             ac.emergency = isEmergencyAircraft(ac.squawk, emergStr);
 
@@ -353,44 +770,86 @@ uint32_t performFetch(const AppSettings& settings) {
         }
     }
 
+    for (uint16_t i = 0; i < kept; ++i) {
+        if (s_workSnapshot.aircraft[i].emergency) {
+            s_workSnapshot.anyEmergency = true;
+        }
+        if (s_workSnapshot.closestAirborneIdx < 0 && !s_workSnapshot.aircraft[i].onGround) {
+            s_workSnapshot.closestAirborneIdx = static_cast<int16_t>(i);
+        }
+    }
+
     s_workSnapshot.count           = kept;
     s_workSnapshot.totalInRange    = inRange;
+    s_workSnapshot.milCount        = milCnt;
+    s_workSnapshot.watchCount      = watchCnt;
+    s_workSnapshot.wifiRssi        = static_cast<int8_t>(WiFi.RSSI());
     s_workSnapshot.status          = NET_OK;
     s_workSnapshot.lastHttpCode    = 200;
     s_workSnapshot.lastUpdateMs    = millis();
     s_workSnapshot.fetchDurationMs = millis() - startMs;
     s_workSnapshot.freeHeapBytes   = ESP.getFreeHeap();
 
-    commitSnapshot(s_workSnapshot);
+    commitSnapshot(s_workSnapshot, expectedEpoch);
 
-    Serial.printf("[adsb] OK: %u/%u in range (%ums, heap %uB)\n",
-                  kept, inRange, s_workSnapshot.fetchDurationMs, s_workSnapshot.freeHeapBytes);
+    Serial.printf("[adsb] OK: %u/%u (mil:%u, %ums, rssi:%ddBm, heap:%uB)\n",
+                  kept, inRange, milCnt, s_workSnapshot.fetchDurationMs,
+                  s_workSnapshot.wifiRssi, s_workSnapshot.freeHeapBytes);
     return defaultWaitSec;
 }
 
 void fetchTask(void* /*param*/) {
-    // Small initial settle delay so Core 1 paints the radar frame first.
-    vTaskDelay(pdMS_TO_TICKS(300));
+    vTaskDelay(pdMS_TO_TICKS(250));
+    uint32_t nextFetchMs = 0;
 
     for (;;) {
         if (s_paused) {
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
             continue;
         }
 
         AppSettings localSettings;
+        uint32_t epoch = 0;
+        char csBuf[10] = {0};
+        char hexBuf[8] = {0};
+        bool doInfo = false;
+
         if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
             localSettings = s_activeSettings;
+            epoch = s_settingsEpoch;
+            if (s_infoPending) {
+                strlcpy(csBuf, s_pendingCallsign, sizeof(csBuf));
+                strlcpy(hexBuf, s_pendingHex, sizeof(hexBuf));
+                s_infoPending = false;
+                doInfo = (localSettings.routeLookup && !localSettings.demoMode &&
+                          (csBuf[0] != '\0' || hexBuf[0] != '\0'));
+            }
             xSemaphoreGive(s_mutex);
         } else {
             vTaskDelay(pdMS_TO_TICKS(200));
             continue;
         }
 
-        uint32_t waitSec = performFetch(localSettings);
+        if (doInfo && !s_paused) {
+            s_inFetch = true;
+            performTargetInfoLookup(csBuf, hexBuf);
+            s_inFetch = false;
+        }
 
-        // Sleep until next poll interval, or wake immediately on notification.
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(waitSec * 1000UL));
+        uint32_t nowMs = millis();
+        if (s_forceRefresh || static_cast<int32_t>(nowMs - nextFetchMs) >= 0) {
+            s_forceRefresh = false;
+            s_inFetch = true;
+            uint32_t waitSec = performFetch(localSettings, epoch);
+            s_inFetch = false;
+            nextFetchMs = millis() + (waitSec * 1000UL);
+        }
+
+        uint32_t remainingMs = (static_cast<int32_t>(nextFetchMs - millis()) > 0)
+                                   ? (nextFetchMs - millis())
+                                   : 200UL;
+        if (remainingMs > 5000UL) remainingMs = 5000UL;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(remainingMs));
     }
 }
 
@@ -404,17 +863,20 @@ void start(const AppSettings& initialSettings) {
     }
     memset(&s_snapshot, 0, sizeof(s_snapshot));
     s_snapshot.status = NET_IDLE;
+    s_snapshot.closestAirborneIdx = -1;
+    s_snapshot.wifiRssi = -127;
     s_activeSettings = initialSettings;
+    s_forceRefresh = true;
 
     if (s_taskHandle == nullptr) {
         xTaskCreatePinnedToCore(
             fetchTask,
             "adsb_fetch",
-            12288,  // Stack headroom for WiFiClientSecure + HTTPClient + ArduinoJson v7
+            12288,
             nullptr,
             1,
             &s_taskHandle,
-            0       // Pin strictly to Core 0 (UI runs on Core 1)
+            0
         );
     }
 }
@@ -423,6 +885,10 @@ void updateSettings(const AppSettings& newSettings, bool requestImmediateFetch) 
     if (s_mutex == nullptr) return;
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
         s_activeSettings = newSettings;
+        if (requestImmediateFetch) {
+            ++s_settingsEpoch;
+            s_forceRefresh = true;
+        }
         xSemaphoreGive(s_mutex);
     }
     if (requestImmediateFetch && s_taskHandle != nullptr) {
@@ -431,7 +897,43 @@ void updateSettings(const AppSettings& newSettings, bool requestImmediateFetch) 
 }
 
 void triggerRefresh() {
+    s_forceRefresh = true;
     if (s_taskHandle != nullptr) {
+        xTaskNotifyGive(s_taskHandle);
+    }
+}
+
+void requestTargetInfo(const char* callsign, const char* hex) {
+    if (s_mutex == nullptr) return;
+
+    if ((!callsign || callsign[0] == '\0') && (!hex || hex[0] == '\0')) {
+        if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+            memset(&s_snapshot.route, 0, sizeof(s_snapshot.route));
+            s_pendingCallsign[0] = '\0';
+            s_pendingHex[0] = '\0';
+            s_infoPending = false;
+            xSemaphoreGive(s_mutex);
+        }
+        return;
+    }
+
+    RouteInfo cached;
+    bool hit = findCachedInfo(callsign, hex, cached);
+
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (hit) {
+            s_snapshot.route = cached;
+            s_infoPending = false;
+        } else {
+            memset(&s_snapshot.route, 0, sizeof(s_snapshot.route));
+            strlcpy(s_pendingCallsign, callsign ? callsign : "", sizeof(s_pendingCallsign));
+            strlcpy(s_pendingHex, hex ? hex : "", sizeof(s_pendingHex));
+            s_infoPending = true;
+        }
+        xSemaphoreGive(s_mutex);
+    }
+
+    if (!hit && s_taskHandle != nullptr) {
         xTaskNotifyGive(s_taskHandle);
     }
 }
@@ -443,9 +945,16 @@ void setPaused(bool paused) {
     }
 }
 
+bool isBusy() {
+    return s_inFetch;
+}
+
 void getSnapshot(RadarSnapshot& out) {
-    if (s_mutex != nullptr && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(15)) == pdTRUE) {
-        out = s_snapshot;
+    // Sequence-checked fast copy: skips ~5.5 KB memcpy when Core 0 hasn't updated.
+    if (s_mutex != nullptr && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        if (out.seq != s_snapshot.seq || s_snapshot.seq == 0) {
+            out = s_snapshot;
+        }
         xSemaphoreGive(s_mutex);
     }
 }

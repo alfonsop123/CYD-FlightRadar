@@ -14,7 +14,13 @@ No API keys, no hardcoded Wi-Fi credentials, no hardcoded coordinates, and no pe
 
 ## Features
 
-- **Zero-config first boot:** Captive AP portal (`CYD-FlightRadar-Setup` at `http://192.168.4.1`) powered by WiFiManager + persistent ESP32 NVS (`Preferences`).
+- **Zero-config first boot:** Captive AP portal (`CYD-FlightRadar-Setup` at `http://192.168.4.1`) powered by WiFiManager + persistent ESP32 NVS (`Preferences`), including a `config.json` import box.
+- **LAN Web Dashboard (no AP disconnect needed!):** Open **`http://<cyd-ip>/`** or **`http://cyd-flightradar.local/`** on your home Wi-Fi to view a live aircraft table, tweak every setting/slider/watchlist live, **export & import `config.json`**, browse & download **microSD CSV logs**, trigger touch calibration, or install **OTA firmware updates** straight from GitHub Releases (or local `.bin` upload).
+  - *Security note:* The LAN dashboard is intended for trusted home networks only — do not port-forward port 80 to the public internet.
+- **Wi-Fi OTA Updates:** Uses `min_spiffs.csv` (dual `1.875 MB` OTA partitions) so updates install safely over Wi-Fi from GitHub Releases (variant-matched automatically for `ILI9341` vs `ST7789`).
+- **microSD Card Logging (zero SPI conflict):** Dedicated hardware **VSPI** (`18/19/23/5`) records watched, military, government, and emergency flyovers to daily CSV files (`/logs/YYYY-MM-DD.csv`) while **XPT2046 Touch** runs on a conflict-free software SPI bus (`25/39/32/33`) and **TFT Display** owns **HSPI** (`12/13/14/15`).
+- **Configurable FPS Cap (`15 / 24 / 30 FPS`) & Heading-Up Mode:** Lower FPS for cooler, lower-power desk operation, and optionally rotate the radar so the locked aircraft's track always points straight UP (with orbiting `N/E/S/W` labels).
+- **1-Tap Speaker Mute Button:** Quick mute/unmute icon right beside `CFG` on the bottom toolbar.
 - **Configurable from your phone:**
   - Wi-Fi SSID & password
   - Home latitude & longitude (defaults to `0.0, 0.0` until configured)
@@ -25,16 +31,27 @@ No API keys, no hardcoded Wi-Fi credentials, no hardcoded coordinates, and no pe
     - **Optional:** `adsb.lol` v2 public endpoint (`https://api.adsb.lol/v2/lat/...`) — note: anonymous keyless usage is limited to 500 req/day per IP
     - **Optional:** Custom local JSON feed URL (compatible with `dump1090` / `tar1090` / `readsb` `aircraft.json`)
   - Live **display color inversion** toggle (for ST7789 / 2USB vs ILI9341 panel batches)
-  - Display rotation (landscape USB-right / USB-left)
-  - Distance & speed units (`nm` / `kt` or `km` / `km/h`)
+  - Display rotation (landscape USB-right / USB-left) & **5 radar color themes** (Classic Green, Amber CRT, Cyan Tactical, Stealth Slate, **Night Red NVG**)
+  - **Multi-language UI:** English (`EN`), Español (`ES`), Français (`FR`), Deutsch (`DE`)
+  - Distance & speed units (`nm` / `kt` or `km` / `km/h`) — also toggleable live by tapping the top-right `RADAR` header
+  - **Min / Max altitude sliders** (`0–50,000 ft`) + quick filter presets (`ALL`, `AIR`, `<10K`, `28K+`, `MIL`, `WATCH`)
+  - **Custom airport dot markers** (up to 3 airports, e.g., `CODE:lat,lon;...`)
+  - **Configurable Audio Alerts (`GPIO 26` speaker):** opt-in LEDC tone alerts (emergency squawks, proximity, military, government/interesting `dbFlags`, helicopters, or custom comma-separated **Watchlist** matching callsign/airline prefix, tail number, ICAO type, or hex)
+  - **Configurable Quiet Hours (NTP):** UTC offset, start/end hours (handles overnight wrap), auto-mute audio, auto-dim backlight, and auto-switch to **Night Red NVG** theme
+  - **Screen brightness PWM (`GPIO 21`)** + optional **auto-brightness** via onboard LDR (`GPIO 34`)
+  - **On-demand 2-corner Touch Calibration Wizard** + X/Y touch axis inversion toggles inside Settings (only when needed for clone CYDs)
+  - **Built-in Demo Mode:** simulated moving radar traffic for instant testing/screenshots without Wi-Fi
 - **Dual-core FreeRTOS architecture:**
-  - **Core 0:** Streams and filters ADS-B JSON with **ArduinoJson v7** (`DeserializationOption::Filter` over HTTP/1.0) so large payloads never stall the UI or exhaust ESP32 heap. Maintains the 64 closest aircraft sorted by distance with exact Haversine range and true bearing.
-  - **Core 1:** Flicker-free **220 × 220 8-bit `TFT_eSprite`** circular radar (~48 KB contiguous SRAM, leaving ample headroom for TLS on non-PSRAM ESP32) featuring a smooth rotating phosphor sweep, concentric range rings, compass ticks, altitude-colored directional chevrons, speed leader vectors, emergency squawk alerts (`7500` / `7600` / `7700`), callsign labels, and a live telemetry sidebar.
-- **Resistive touch controls (XPT2046):**
-  - Tap any aircraft dot/chevron to lock onto it and inspect callsign, ICAO hex/type, distance, altitude (with climb/descent trend indicator), ground speed, and heading in the sidebar.
-  - Tap the empty radar or sidebar card to clear the lock.
-  - Tap the **Range button** (`25 NM` / `46 KM`) to cycle through `10 → 25 → 50 → 100 → 150 → 250 nm` and trigger an immediate re-fetch.
-  - Tap the **Gear (`CFG`) button** (or hold the `BOOT` / `GPIO 0` button during power-up) to reopen the Wi-Fi setup portal anytime.
+  - **Core 0:** Streams and filters ADS-B JSON with **ArduinoJson v7** (`DeserializationOption::Filter` + 512-byte `BufferedStream` over HTTP/1.0) with automatic `adsb.fi` v2 → v3 fallback and a settings-epoch guard that discards stale in-flight fetches. Maintains the 64 closest aircraft sorted by distance with Haversine range, bearing, **approaching-home detection**, `category` silhouettes, `dbFlags` **military detection**, plus cached async **route/airline (`callsign`) & aircraft model (`hex`) lookups** (`api.adsbdb.com`).
+  - **Core 1:** Flicker-free **220 × 220 8-bit `TFT_eSprite`** circular radar (~48 KB contiguous SRAM) running at ~30 FPS with a precomputed 360° `sin`/`cos` LUT, solid filled **CRT phosphor sweep fan** (zero outer spoke gaps), smooth **dead-reckoning glide**, fading **breadcrumb trails**, distinct **aircraft silhouettes** (heavy jet, airliner, light GA, helicopter cross-rotor, ground square, military diamond), collision-avoiding callsign labels, Wi-Fi RSSI signal bars, and partial zero-flicker sidebar updates.
+- **Resistive touch controls (XPT2046 with 3-sample median filter & optional X/Y axis inversion):**
+  - **Tap aircraft** → lock onto it and inspect callsign, **route & airline OR aircraft model**, military/emergency badges, squawk, distance & bearing (`IN` when approaching), comma-formatted altitude + climb arrow, speed, heading, and vertical speed (45 s grace hold across packet drops).
+  - **Tap empty radar / sidebar card** → clear lock.
+  - **Tap `RADAR` header** → toggle `NM/KT` ↔ `KM/KMH` live.
+  - **Tap `RANGE` button** → cycle radius (`10 → 25 → 50 → 100 → 150 → 250 nm`).
+  - **Hold `RANGE` button (0.6 s)** → cycle traffic filter (`ALL → AIR → <10K → 28K+ → MIL`).
+  - **Tap `CFG` button** (or hold `BOOT` / `GPIO 0` at power-up) → reopen the setup portal (includes **Demo Mode** simulated traffic!).
+  - **Hold `CFG` button (0.6 s)** → cycle radar theme live (`Green → Amber → Cyan → Stealth`).
 
 ## Hardware Variants & Pinout
 

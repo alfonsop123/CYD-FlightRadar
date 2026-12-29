@@ -3,15 +3,22 @@
 #include <Arduino.h>
 
 // ---------------------------------------------------------------------------
-// Project Identity
+// Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "1.0.0"
+#define APP_VERSION         "1.4.0"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
+#define MDNS_HOSTNAME       "cyd-flightradar"
+
+#define GITHUB_RELEASES_API "https://api.github.com/repos/alfonsop123/CYD-FlightRadar/releases/latest"
 
 #ifndef CYD_VARIANT_NAME
 #define CYD_VARIANT_NAME "ILI9341"
+#endif
+
+#ifndef CYD_OTA_ASSET_NAME
+#define CYD_OTA_ASSET_NAME "cyd-flightradar-ili9341-firmware.bin"
 #endif
 
 #ifndef CYD_DEFAULT_INVERT
@@ -20,24 +27,47 @@
 
 // ---------------------------------------------------------------------------
 // CYD (ESP32-2432S028R) Hardware Pins
-// Display SPI (HSPI) pins are configured in platformio.ini build_flags.
+// Bus allocation (ZERO SPI conflicts!):
+//   HSPI (hw)     -> TFT Display   (12/13/14/15)
+//   VSPI (hw)     -> microSD Card  (18/19/23/5)
+//   Software SPI  -> XPT2046 Touch (25/39/32/33)
 // ---------------------------------------------------------------------------
 #define CYD_TFT_BL          21
+#define CYD_SPEAKER_PIN     26
+#define CYD_LDR_PIN         34
 #define CYD_BOOT_BTN        0
+
+// microSD card slot (hardware VSPI)
+#define CYD_SD_CS           5
+#define CYD_SD_SCK          18
+#define CYD_SD_MISO         19
+#define CYD_SD_MOSI         23
+
+// Backlight LEDC PWM (Channel 0)
+#define BL_PWM_CHANNEL      0
+#define BL_PWM_FREQ         5000
+#define BL_PWM_RES          8
+#define BL_MIN_DUTY         45
+#define BL_MAX_DUTY         255
+#define BL_DEFAULT_DUTY     220
+
+// Speaker LEDC PWM (Channel 1)
+#define AUDIO_PWM_CHANNEL   1
+#define AUDIO_PWM_RES       8
 
 // Onboard RGB LED (active LOW)
 #define CYD_LED_R           4
 #define CYD_LED_G           16
 #define CYD_LED_B           17
 
-// Resistive Touchscreen (XPT2046) on dedicated VSPI bus
+// Resistive Touchscreen (XPT2046) — software SPI avoids VSPI collision with SD
 #define XPT2046_IRQ         36
 #define XPT2046_MOSI        32
 #define XPT2046_MISO        39
 #define XPT2046_CLK         25
 #define XPT2046_CS          33
 
-// Default XPT2046 calibration bounds (typical CYD panels)
+// Default XPT2046 calibration bounds (overridable via Touch Calibration Wizard)
 #define TS_MINX             200
 #define TS_MAXX             3700
 #define TS_MINY             240
@@ -50,7 +80,7 @@
 #define SCREEN_W            320
 #define SCREEN_H            240
 
-// 220x220 offscreen TFT_eSprite radar canvas (8-bit = ~48.4 KB RAM)
+// 220x220 offscreen TFT_eSprite radar canvas (8-bit = ~48.4 KB contiguous SRAM)
 #define RADAR_SIZE          220
 #define RADAR_X             8
 #define RADAR_Y             10
@@ -64,76 +94,109 @@
 #define SIDEBAR_W           (SCREEN_W - SIDEBAR_X)
 #define SIDEBAR_H           SCREEN_H
 
-// Touch buttons inside sidebar (screen coordinates)
+// Touch regions inside sidebar (screen coordinates)
+#define HDR_UNITS_X         234
+#define HDR_UNITS_Y         0
+#define HDR_UNITS_W         86
+#define HDR_UNITS_H         31
+
 #define BTN_RANGE_X         238
 #define BTN_RANGE_Y         178
 #define BTN_RANGE_W         78
 #define BTN_RANGE_H         26
 
+// Bottom row split: [CFG] + [MUTE]
 #define BTN_CFG_X           238
 #define BTN_CFG_Y           209
-#define BTN_CFG_W           78
+#define BTN_CFG_W           50
 #define BTN_CFG_H           26
 
-// Touch hit radius when tapping an aircraft marker
+#define BTN_MUTE_X          291
+#define BTN_MUTE_Y          209
+#define BTN_MUTE_W          25
+#define BTN_MUTE_H          26
+
 #define AIRCRAFT_TAP_RADIUS 20
 
 // ---------------------------------------------------------------------------
-// Radar & Networking Defaults (NO personal data or local IPs)
+// Radar, Alerts & Networking Defaults (NO personal data or local IPs)
 // ---------------------------------------------------------------------------
-#define DEFAULT_LAT         0.0
-#define DEFAULT_LON         0.0
-#define DEFAULT_RADIUS_NM   25
-#define DEFAULT_POLL_SEC    15
-#define MIN_POLL_SEC        5
-#define MAX_POLL_SEC        600
-#define MAX_AIRCRAFT        64
-#define CUSTOM_URL_MAX_LEN  192
+#define DEFAULT_LAT             0.0
+#define DEFAULT_LON             0.0
+#define DEFAULT_RADIUS_NM       25
+#define DEFAULT_POLL_SEC        15
+#define MIN_POLL_SEC            5
+#define MAX_POLL_SEC            600
+#define DEFAULT_PROX_ALERT_NM   5
+#define DEFAULT_ALT_MIN_FT      0
+#define DEFAULT_ALT_MAX_FT      50000
+#define DEFAULT_FPS_CAP         30
+#define MAX_AIRCRAFT            64
+#define MAX_AIRPORTS            3
+#define TRAIL_POINTS            8
+#define DEAD_RECKON_MAX_SEC     30.0f
+#define CUSTOM_URL_MAX_LEN      192
+#define WATCHLIST_MAX_LEN       128
+#define AIRPORTS_STR_MAX_LEN    112
 
-#define NM_TO_KM            1.852f
-#define KT_TO_KMH           1.852f
-#define EARTH_RADIUS_NM     3440.065f
+#define NM_TO_KM                1.852f
+#define KT_TO_KMH               1.852f
+#define EARTH_RADIUS_NM         3440.065f
 
 // Public unfiltered ADS-B API templates (no API key required)
-// adsb.fi public endpoint allows up to 1 req/sec (recommended default).
-#define ADSB_FI_URL_FMT     "https://opendata.adsb.fi/api/v2/lat/%.4f/lon/%.4f/dist/%u"
-// adsb.lol anonymous keyless endpoint is limited to 500 req/day per IP.
-#define ADSB_LOL_URL_FMT    "https://api.adsb.lol/v2/lat/%.4f/lon/%.4f/dist/%u"
+#define ADSB_FI_URL_FMT         "https://opendata.adsb.fi/api/v2/lat/%.4f/lon/%.4f/dist/%u"
+#define ADSB_FI_V3_URL_FMT      "https://opendata.adsb.fi/api/v3/lat/%.4f/lon/%.4f/dist/%u"
+#define ADSB_LOL_URL_FMT        "https://api.adsb.lol/v2/lat/%.4f/lon/%.4f/dist/%u"
+#define ADSBDB_ROUTE_URL_FMT    "https://api.adsbdb.com/v0/callsign/%s"
+#define ADSBDB_AIRCRAFT_URL_FMT "https://api.adsbdb.com/v0/aircraft/%s"
+
+// dbFlags bitmasks
+#define DBFLAG_MILITARY         0x01
+#define DBFLAG_INTERESTING      0x02
+#define DBFLAG_PIA              0x04
+#define DBFLAG_LADD             0x08
+
+// Audio alert trigger bitmasks
+#define ALERT_EMERGENCY         0x01
+#define ALERT_PROXIMITY         0x02
+#define ALERT_MILITARY          0x04
+#define ALERT_GOVERNMENT        0x08
+#define ALERT_HELICOPTER        0x10
+#define ALERT_WATCHLIST         0x20
+
+// Default quiet hours (22:00 -> 07:00 local)
+#define DEFAULT_QUIET_START_HR  22
+#define DEFAULT_QUIET_END_HR    7
 
 // ---------------------------------------------------------------------------
-// RGB332-Safe Palette (all values preserve distinct shades in 8-bit sprite)
+// RGB332-Safe Common Colors
 // ---------------------------------------------------------------------------
-#define COL_BLACK           0x0000  // (0,0,0)
-#define COL_WHITE           0xFFFF  // (7,7,3)
-#define COL_PANEL_BG        0x0001  // Subtle dark tint for 16-bit sidebar
-#define COL_SIDEBAR_BG      0x0842  // Dark slate (16-bit main TFT)
-#define COL_BORDER          0x2945  // Muted steel border (16-bit main TFT)
-#define COL_BTN_BG          0x0120  // Dark green button fill
-#define COL_BTN_CFG_BG      0x2104  // Dark slate button fill
+#define COL_BLACK           0x0000
+#define COL_WHITE           0xFFFF
+#define COL_SIDEBAR_BG      0x0842
+#define COL_BORDER          0x2945
+#define COL_BTN_BG          0x0120
+#define COL_BTN_CFG_BG      0x2104
 
-// Radar phosphor greens (exact RGB332 steps so nothing collapses to black)
-#define COL_GRID_RING       0x0240  // (0,2,0) dim ring
-#define COL_GRID_AXIS       0x0240  // (0,2,0) crosshairs
-#define COL_GRID_OUTER      0x0480  // (0,4,0) outer ring
-#define COL_GRID_LABEL      0x05A0  // (0,5,0) ring / compass labels
-#define COL_SWEEP_1         0x0120  // (0,1,0) trail tail
-#define COL_SWEEP_2         0x0240  // (0,2,0) trail mid
-#define COL_SWEEP_3         0x0360  // (0,3,0) trail near
-#define COL_SWEEP_4         0x05A0  // (0,5,0) trail bright
-#define COL_SWEEP_LEAD      0x07E0  // (0,7,0) leading beam
+#define COL_ALT_GND         0x8410
+#define COL_ALT_LOW         0xFC00
+#define COL_ALT_CLIMB       0xFFE0
+#define COL_ALT_MID         0x07E0
+#define COL_ALT_CRUISE      0x07FF
+#define COL_ALT_HIGH        0xF81F
+#define COL_EMERGENCY       0xF800
+#define COL_MILITARY        0xFE00
+#define COL_WATCHED         0xF81F
+#define COL_AIRPORT         0xFFFF
+#define COL_LOCKED          0xFFFF
+#define COL_WARN            0xFC00
+#define COL_ERROR           0xF800
+#define COL_TEXT_DIM        0x8410
 
-// Altitude-based aircraft colors (distinct in both RGB332 & RGB565)
-#define COL_ALT_GND         0x8410  // Ground / taxi (gray)
-#define COL_ALT_LOW         0xFC00  // < 5,000 ft (orange)
-#define COL_ALT_CLIMB       0xFFE0  // 5,000 - 14,999 ft (yellow)
-#define COL_ALT_MID         0x07E0  // 15,000 - 27,999 ft (green)
-#define COL_ALT_CRUISE      0x07FF  // 28,000 - 37,999 ft (cyan)
-#define COL_ALT_HIGH        0xF81F  // >= 38,000 ft (magenta)
-#define COL_EMERGENCY       0xF800  // Squawk 7500/7600/7700 (red)
-#define COL_LOCKED          0xFFFF  // Selected target reticle (white)
-#define COL_WARN            0xFC00  // Warning / connecting (amber)
-#define COL_ERROR           0xF800  // Error indicator (red)
-#define COL_TEXT_DIM        0x8410  // Secondary sidebar text
+#define COL_SWEEP_LEAD      0x07E0
+#define COL_GRID_OUTER      0x0480
+#define COL_GRID_RING       0x0240
+#define COL_GRID_LABEL      0x05A0
 
 // ---------------------------------------------------------------------------
 // Shared Enums & Data Structures
@@ -150,14 +213,74 @@ enum DistanceUnit : uint8_t {
 };
 
 enum DisplayRotation : uint8_t {
-    ROT_LANDSCAPE_RIGHT = 1,  // USB port on right (standard CYD)
-    ROT_LANDSCAPE_LEFT  = 3   // USB port on left (upside-down mount)
+    ROT_LANDSCAPE_RIGHT = 1,
+    ROT_LANDSCAPE_LEFT  = 3
+};
+
+enum RadarTheme : uint8_t {
+    THEME_GREEN   = 0,
+    THEME_AMBER   = 1,
+    THEME_CYAN    = 2,
+    THEME_STEALTH = 3,
+    THEME_NIGHT   = 4,
+    THEME_COUNT   = 5
+};
+
+enum AltFilter : uint8_t {
+    FILTER_ALL   = 0,
+    FILTER_AIR   = 1,
+    FILTER_LOW   = 2,
+    FILTER_HIGH  = 3,
+    FILTER_MIL   = 4,
+    FILTER_WATCH = 5,
+    FILTER_COUNT = 6
+};
+
+enum Language : uint8_t {
+    LANG_EN    = 0,
+    LANG_ES    = 1,
+    LANG_FR    = 2,
+    LANG_DE    = 3,
+    LANG_COUNT = 4
+};
+
+enum AircraftCategory : uint8_t {
+    CAT_UNKNOWN = 0,
+    CAT_LIGHT   = 1,
+    CAT_JET     = 2,
+    CAT_HEAVY   = 3,
+    CAT_ROTOR   = 4,
+    CAT_SPECIAL = 5,
+    CAT_GROUND  = 6
+};
+
+struct ThemePalette {
+    uint16_t gridRing;
+    uint16_t gridOuter;
+    uint16_t gridLabel;
+    uint16_t sweep1;
+    uint16_t sweep2;
+    uint16_t sweep3;
+    uint16_t sweep4;
+    uint16_t sweepLead;
+    uint16_t trailDim;
+    uint16_t proxRing;
+};
+
+struct AirportMarker {
+    char   code[6];
+    double lat;
+    double lon;
+    float  eastNm;
+    float  northNm;
+    bool   valid;
 };
 
 enum NetStatus : uint8_t {
     NET_IDLE = 0,
     NET_CONNECTING,
     NET_OK,
+    NET_DEMO,
     NET_NO_LOCATION,
     NET_WIFI_ERROR,
     NET_HTTP_ERROR,
@@ -174,7 +297,41 @@ struct AppSettings {
     bool     invertColors;
     uint8_t  rotation;
     uint8_t  units;
+    uint8_t  language;
     uint16_t pollIntervalSec;
+    uint8_t  fpsCap;           // 15, 24, or 30 FPS
+    uint8_t  theme;
+    uint8_t  altFilter;
+    int32_t  minAltFt;
+    int32_t  maxAltFt;
+    bool     showTrails;
+    bool     smoothMotion;
+    bool     headingUp;        // Rotate radar so locked aircraft track points UP
+    bool     routeLookup;
+    uint16_t proxAlertNm;
+    bool     autoBrightness;
+    uint8_t  brightness;
+    bool     ledAlerts;
+    bool     audioEnabled;
+    uint8_t  alertMask;
+    char     watchlist[WATCHLIST_MAX_LEN];
+    bool     quietEnabled;
+    int8_t   tzOffsetHours;
+    uint8_t  quietStartHr;
+    uint8_t  quietEndHr;
+    bool     quietMuteAudio;
+    bool     quietAutoDim;
+    bool     quietNightTheme;
+    char     airportsStr[AIRPORTS_STR_MAX_LEN];
+    bool     sdLogEnabled;
+    int16_t  tsMinX;
+    int16_t  tsMaxX;
+    int16_t  tsMinY;
+    int16_t  tsMaxY;
+    bool     invertTouchX;
+    bool     invertTouchY;
+    bool     runTouchCalNext;
+    bool     demoMode;
     bool     configured;
 };
 
@@ -192,18 +349,41 @@ struct AircraftData {
     float    speedKt;
     int32_t  altitudeFt;
     int16_t  vertRateFpm;
+    uint8_t  category;
+    uint8_t  dbFlags;
     bool     onGround;
     bool     hasHeading;
+    bool     approaching;
+    bool     watched;
     bool     emergency;
+};
+
+struct RouteInfo {
+    char callsign[10];
+    char hex[8];
+    char origin[5];
+    char dest[5];
+    char airline[18];
+    char model[18];
+    bool found;
+    bool isAircraftFallback;
+    bool fetched;
 };
 
 struct RadarSnapshot {
     AircraftData aircraft[MAX_AIRCRAFT];
+    uint32_t     seq;
     uint16_t     count;
     uint16_t     totalInRange;
+    uint16_t     milCount;
+    uint16_t     watchCount;
+    int16_t      closestAirborneIdx;
+    int8_t       wifiRssi;
+    bool         anyEmergency;
     NetStatus    status;
     int16_t      lastHttpCode;
     uint32_t     lastUpdateMs;
     uint32_t     fetchDurationMs;
     uint32_t     freeHeapBytes;
+    RouteInfo    route;
 };

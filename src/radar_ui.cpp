@@ -2,13 +2,39 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+
+#include "i18n.h"
 
 namespace {
 
-constexpr float DEG2RAD_F = 0.017453292519943295f;
-constexpr float SWEEP_DEG_PER_SEC = 75.0f;  // ~4.8s per full sweep revolution
-constexpr uint8_t MAX_CALLSIGN_LABELS = 14;
+constexpr double   DEG2RAD_D           = 0.017453292519943295;
+constexpr float    DEG2RAD_F           = 0.017453292519943295f;
+constexpr float    SWEEP_DEG_PER_SEC   = 80.0f;
+constexpr uint8_t  MAX_CALLSIGN_LABELS = 14;
+constexpr uint32_t LOCK_GRACE_MS       = 45000UL;
+constexpr uint32_t TRAIL_EXPIRE_MS     = 180000UL;
+constexpr float    TRAIL_MIN_MOVE_NM   = 0.15f;
+
+struct LabelRect {
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
+};
+
+bool rectsOverlap(const LabelRect& a, const LabelRect& b) {
+    return !(a.x + a.w < b.x || b.x + b.w < a.x ||
+             a.y + a.h < b.y || b.y + b.h < a.y);
+}
+
+bool labelFits(const LabelRect* used, uint8_t count, const LabelRect& cand) {
+    for (uint8_t i = 0; i < count; ++i) {
+        if (rectsOverlap(used[i], cand)) return false;
+    }
+    return true;
+}
 
 float displayDistance(float distNm, uint8_t units) {
     return (units == UNIT_KM) ? (distNm * NM_TO_KM) : distNm;
@@ -30,7 +56,8 @@ const char* speedUnitLower(uint8_t units) {
     return (units == UNIT_KM) ? "km/h" : "kt";
 }
 
-const char* sourceBadge(uint8_t sourceMode) {
+const char* sourceBadge(uint8_t sourceMode, NetStatus status) {
+    if (status == NET_DEMO) return "DEMO";
     switch (sourceMode) {
         case SOURCE_ADSB_LOL:   return "LOL";
         case SOURCE_CUSTOM_URL: return "URL";
@@ -39,32 +66,193 @@ const char* sourceBadge(uint8_t sourceMode) {
     }
 }
 
+const char* filterBadge(uint8_t filter, const LangStrings& L) {
+    switch (filter) {
+        case FILTER_AIR:   return L.fltAir;
+        case FILTER_LOW:   return L.fltLow;
+        case FILTER_HIGH:  return L.fltHigh;
+        case FILTER_MIL:   return L.fltMil;
+        case FILTER_WATCH: return L.fltWatch;
+        default:           return "";
+    }
+}
+
 bool hitRect(int16_t px, int16_t py, int16_t rx, int16_t ry, int16_t rw, int16_t rh) {
     return px >= rx && px < (rx + rw) && py >= ry && py < (ry + rh);
 }
 
+void formatAltitude(int32_t altFt, char* out, size_t outSize) {
+    if (altFt >= 1000) {
+        snprintf(out, outSize, "%ld,%03ld ft",
+                 static_cast<long>(altFt / 1000),
+                 static_cast<long>(altFt % 1000));
+    } else {
+        snprintf(out, outSize, "%ld ft", static_cast<long>(altFt));
+    }
+}
+
 void drawTriangleArrow(TFT_eSPI& tft, int16_t x, int16_t y, int16_t vrFpm, uint16_t color) {
     if (vrFpm > 200) {
-        // Climbing arrow (up)
         tft.fillTriangle(x, y, x - 3, y + 6, x + 3, y + 6, color);
     } else if (vrFpm < -200) {
-        // Descending arrow (down)
         tft.fillTriangle(x, y + 6, x - 3, y, x + 3, y, color);
     } else {
-        // Level bar
         tft.drawFastHLine(x - 3, y + 3, 7, COL_TEXT_DIM);
     }
 }
 
+bool isDataStale(const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs) {
+    if (settings.demoMode || snapshot.status == NET_DEMO || snapshot.lastUpdateMs == 0) {
+        return false;
+    }
+    uint32_t maxAgeSec = static_cast<uint32_t>(settings.pollIntervalSec) * 3UL;
+    if (maxAgeSec < 60UL) maxAgeSec = 60UL;
+    return (nowMs - snapshot.lastUpdateMs) > (maxAgeSec * 1000UL);
+}
+
 } // namespace
 
-RadarUI::RadarUI(TFT_eSPI& tft) : _tft(tft), _sprite(&tft) {}
+RadarUI::RadarUI(TFT_eSPI& tft) : _tft(tft), _sprite(&tft) {
+    memset(_trails, 0, sizeof(_trails));
+    memset(_airports, 0, sizeof(_airports));
+    loadPalette(THEME_GREEN);
+}
+
+void RadarUI::initTrigLut() {
+    for (int i = 0; i < 360; ++i) {
+        float rad = static_cast<float>(i) * DEG2RAD_F;
+        _sinLut[i] = sinf(rad);
+        _cosLut[i] = cosf(rad);
+    }
+}
+
+void RadarUI::fastSinCos(float deg, float& s, float& c) const {
+    int idx = static_cast<int>(deg + 0.5f) % 360;
+    if (idx < 0) idx += 360;
+    s = _sinLut[idx];
+    c = _cosLut[idx];
+}
+
+void RadarUI::loadPalette(uint8_t theme) {
+    _activeTheme = (theme < THEME_COUNT) ? theme : THEME_GREEN;
+    switch (_activeTheme) {
+        case THEME_AMBER:
+            _palette = {
+                0x6120, 0x8240, 0xC480,
+                0x4120, 0x6120, 0x8240, 0xC480, 0xFC00,
+                0x6120, 0xFFE0
+            };
+            break;
+        case THEME_CYAN:
+            _palette = {
+                0x0255, 0x0375, 0x05BF,
+                0x012A, 0x0255, 0x0375, 0x05BF, 0x07FF,
+                0x0255, 0xFC00
+            };
+            break;
+        case THEME_STEALTH:
+            // Low-glare slate blue-gray
+            _palette = {
+                0x2104, 0x4208, 0x630C,
+                0x2104, 0x3186, 0x4208, 0x630C, 0x8410,
+                0x2104, 0xFC00
+            };
+            break;
+        case THEME_NIGHT:
+            // Pure deep-red NVG night-vision mode (preserves dark adaptation)
+            _palette = {
+                0x2000, 0x4000, 0x8000,
+                0x2000, 0x4000, 0x6000, 0x8000, 0xC000,
+                0x4000, 0xF800
+            };
+            break;
+        case THEME_GREEN:
+        default:
+            _palette = {
+                0x0240, 0x0480, 0x05A0,
+                0x0120, 0x0240, 0x0360, 0x05A0, 0x07E0,
+                0x0240, 0xFFE0
+            };
+            break;
+    }
+}
+
+void RadarUI::setActiveTheme(uint8_t theme) {
+    if (theme == _activeTheme) return;
+    loadPalette(theme);
+    _sidebarDirty = true;
+    _buttonsDirty = true;
+}
+
+// Parses "KLAX:33.9416,-118.4085;KBUR:34.2007,-118.3585" once at config change
+void RadarUI::parseAirports(const AppSettings& settings) {
+    memset(_airports, 0, sizeof(_airports));
+    if (settings.airportsStr[0] == '\0') return;
+    if (fabs(settings.homeLat) < 0.0001 && fabs(settings.homeLon) < 0.0001) return;
+
+    char copy[AIRPORTS_STR_MAX_LEN];
+    strlcpy(copy, settings.airportsStr, sizeof(copy));
+
+    char* savePtr = nullptr;
+    char* entry = strtok_r(copy, ";", &savePtr);
+    size_t idx = 0;
+
+    while (entry && idx < MAX_AIRPORTS) {
+        while (*entry == ' ') ++entry;
+        char* colon = strchr(entry, ':');
+        char* comma = colon ? strchr(colon + 1, ',') : nullptr;
+        if (colon && comma) {
+            *colon = '\0';
+            *comma = '\0';
+            AirportMarker& ap = _airports[idx];
+            strlcpy(ap.code, entry, sizeof(ap.code));
+            for (char* p = ap.code; *p; ++p) {
+                if (*p >= 'a' && *p <= 'z') *p = static_cast<char>(*p - 32);
+            }
+            ap.lat = strtod(colon + 1, nullptr);
+            ap.lon = strtod(comma + 1, nullptr);
+            if (std::isfinite(ap.lat) && std::isfinite(ap.lon) &&
+                ap.lat >= -90.0 && ap.lat <= 90.0 &&
+                ap.lon >= -180.0 && ap.lon <= 180.0) {
+                double dLat = (ap.lat - settings.homeLat) * DEG2RAD_D;
+                double dLon = (ap.lon - settings.homeLon) * DEG2RAD_D;
+                double avgLat = (ap.lat + settings.homeLat) * 0.5 * DEG2RAD_D;
+                ap.northNm = static_cast<float>(dLat * EARTH_RADIUS_NM);
+                ap.eastNm  = static_cast<float>(dLon * cos(avgLat) * EARTH_RADIUS_NM);
+                ap.valid   = (ap.code[0] != '\0');
+                if (ap.valid) ++idx;
+            }
+        }
+        entry = strtok_r(nullptr, ";", &savePtr);
+    }
+}
+
+bool RadarUI::matchesFilter(const AircraftData& ac, const AppSettings& settings) const {
+    switch (settings.altFilter) {
+        case FILTER_AIR:   if (ac.onGround) return false; break;
+        case FILTER_LOW:   if (ac.onGround || ac.altitudeFt >= 10000) return false; break;
+        case FILTER_HIGH:  if (ac.onGround || ac.altitudeFt < 28000) return false; break;
+        case FILTER_MIL:   if ((ac.dbFlags & DBFLAG_MILITARY) == 0) return false; break;
+        case FILTER_WATCH: if (!ac.watched) return false; break;
+        case FILTER_ALL:
+        default:           break;
+    }
+
+    // Apply min/max altitude sliders (only skip ground if minAltFt > 0)
+    if (settings.minAltFt > 0 && (ac.onGround || ac.altitudeFt < settings.minAltFt)) {
+        return false;
+    }
+    if (settings.maxAltFt < 50000 && !ac.onGround && ac.altitudeFt > settings.maxAltFt) {
+        return false;
+    }
+    return true;
+}
 
 bool RadarUI::begin(const AppSettings& settings) {
+    initTrigLut();
     applyDisplaySettings(settings);
 
-    // 8-bit RGB332 depth uses ~48.4 KB contiguous SRAM instead of ~96.8 KB,
-    // leaving ample heap headroom for WiFiClientSecure TLS on non-PSRAM ESP32.
+    // 8-bit RGB332 depth = ~48.4 KB contiguous SRAM (leaves ample TLS headroom)
     _sprite.setColorDepth(8);
     void* buf = _sprite.createSprite(RADAR_SIZE, RADAR_SIZE);
     _spriteOk = (buf != nullptr);
@@ -81,21 +269,31 @@ bool RadarUI::begin(const AppSettings& settings) {
 void RadarUI::applyDisplaySettings(const AppSettings& settings) {
     _tft.setRotation(settings.rotation);
     _tft.invertDisplay(settings.invertColors);
+    loadPalette(settings.theme);
+    parseAirports(settings);
+    _sidebarDirty = true;
+    _buttonsDirty = true;
+}
+
+void RadarUI::showToast(const char* text, uint32_t nowMs, uint32_t durationMs) {
+    if (!text) return;
+    strlcpy(_toastText, text, sizeof(_toastText));
+    _toastUntilMs = nowMs + durationMs;
 }
 
 void RadarUI::drawSplash(const char* subtitle) {
     _tft.fillScreen(COL_BLACK);
-    _tft.drawCircle(SCREEN_W / 2, SCREEN_H / 2 - 12, 58, COL_GRID_RING);
-    _tft.drawCircle(SCREEN_W / 2, SCREEN_H / 2 - 12, 34, COL_GRID_RING);
-    _tft.drawLine(SCREEN_W / 2 - 64, SCREEN_H / 2 - 12, SCREEN_W / 2 + 64, SCREEN_H / 2 - 12, COL_GRID_RING);
-    _tft.drawLine(SCREEN_W / 2, SCREEN_H / 2 - 76, SCREEN_W / 2, SCREEN_H / 2 + 52, COL_GRID_RING);
-    _tft.drawLine(SCREEN_W / 2, SCREEN_H / 2 - 12, SCREEN_W / 2 + 40, SCREEN_H / 2 - 52, COL_SWEEP_LEAD);
+    _tft.drawCircle(SCREEN_W / 2, SCREEN_H / 2 - 12, 58, _palette.gridRing);
+    _tft.drawCircle(SCREEN_W / 2, SCREEN_H / 2 - 12, 34, _palette.gridRing);
+    _tft.drawLine(SCREEN_W / 2 - 64, SCREEN_H / 2 - 12, SCREEN_W / 2 + 64, SCREEN_H / 2 - 12, _palette.gridRing);
+    _tft.drawLine(SCREEN_W / 2, SCREEN_H / 2 - 76, SCREEN_W / 2, SCREEN_H / 2 + 52, _palette.gridRing);
+    _tft.drawLine(SCREEN_W / 2, SCREEN_H / 2 - 12, SCREEN_W / 2 + 40, SCREEN_H / 2 - 52, _palette.sweepLead);
 
     _tft.setTextDatum(MC_DATUM);
     _tft.setTextColor(COL_WHITE, COL_BLACK);
     _tft.drawString(APP_NAME, SCREEN_W / 2, SCREEN_H / 2 - 12, 4);
 
-    _tft.setTextColor(COL_SWEEP_LEAD, COL_BLACK);
+    _tft.setTextColor(_palette.sweepLead, COL_BLACK);
     if (subtitle) {
         _tft.drawString(subtitle, SCREEN_W / 2, SCREEN_H - 36, 2);
     }
@@ -108,45 +306,174 @@ void RadarUI::drawSplash(const char* subtitle) {
 
 void RadarUI::drawPortalScreen(const char* apSsid, const char* apIp, bool isFirstBoot) {
     _tft.fillScreen(COL_BLACK);
-    _tft.drawRoundRect(6, 6, SCREEN_W - 12, SCREEN_H - 12, 8, COL_GRID_OUTER);
-
+    _tft.drawRoundRect(6, 6, SCREEN_W - 12, SCREEN_H - 12, 8, _palette.gridOuter);
     _tft.setTextDatum(TC_DATUM);
-    _tft.setTextColor(COL_SWEEP_LEAD, COL_BLACK);
+    _tft.setTextColor(_palette.sweepLead, COL_BLACK);
     _tft.drawString(APP_NAME " Setup", SCREEN_W / 2, 20, 4);
     _tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
-    _tft.drawString(isFirstBoot ? "Connect phone to configure" : "Portal active",
-                    SCREEN_W / 2, 52, 2);
+    _tft.drawString(isFirstBoot ? "Connect phone to configure" : "Portal active", SCREEN_W / 2, 52, 2);
     _tft.setTextColor(COL_ALT_CLIMB, COL_BLACK);
     _tft.drawString(apSsid, SCREEN_W / 2, 92, 2);
     _tft.setTextColor(COL_ALT_CRUISE, COL_BLACK);
     _tft.drawString(apIp, SCREEN_W / 2, 124, 4);
 }
 
-void RadarUI::drawStaticFrame(const AppSettings& settings) {
+void RadarUI::rotatePoint(float eastNm, float northNm, float& outX, float& outY) const {
+    if (_mapRotationDeg == 0.0f) {
+        outX = eastNm;
+        outY = northNm;
+        return;
+    }
+    // Rotate map counter-clockwise by locked aircraft heading so heading points UP
+    float s, c;
+    fastSinCos(_mapRotationDeg, s, c);
+    outX = eastNm * c - northNm * s;
+    outY = eastNm * s + northNm * c;
+}
+
+void RadarUI::drawStaticFrame(const AppSettings& settings, bool isMuted) {
     _tft.fillScreen(COL_BLACK);
-
-    // Subtle radar bezel border around the 220x220 canvas
     _tft.drawRoundRect(RADAR_X - 3, RADAR_Y - 3, RADAR_SIZE + 6, RADAR_SIZE + 6, 4, COL_BORDER);
-
-    // Sidebar background & divider line
     _tft.fillRect(SIDEBAR_X, SIDEBAR_Y, SIDEBAR_W, SIDEBAR_H, COL_SIDEBAR_BG);
     _tft.drawFastVLine(SIDEBAR_X, 0, SCREEN_H, COL_BORDER);
 
-    drawButtons(settings);
     _sidebarDirty = true;
+    _buttonsDirty = true;
+    _lastMuted    = isMuted;
+    drawButtons(settings, isMuted);
+    _buttonsDirty = false;
 }
 
-void RadarUI::projectToSprite(float bearingDeg, float distanceNm, uint16_t radiusNm,
-                              int16_t& x, int16_t& y) const {
-    float frac = (radiusNm > 0) ? (distanceNm / static_cast<float>(radiusNm)) : 0.0f;
-    if (frac > 1.0f) frac = 1.0f;
-    float rPx = frac * static_cast<float>(RADAR_RADIUS_PX);
-    float rad = bearingDeg * DEG2RAD_F;
-    x = static_cast<int16_t>(RADAR_CX + sinf(rad) * rPx);
-    y = static_cast<int16_t>(RADAR_CY - cosf(rad) * rPx);
+void RadarUI::updateTrails(const RadarSnapshot& snapshot, const AppSettings& settings) {
+    if (snapshot.lastUpdateMs == 0) return;
+
+    bool newStamp = (snapshot.lastUpdateMs != _lastTrailStamp);
+    bool filterChanged = (_lastFilter != settings.altFilter ||
+                          _lastMinAlt != settings.minAltFt ||
+                          _lastMaxAlt != settings.maxAltFt);
+
+    if (!newStamp && !filterChanged) return;
+
+    if (newStamp) {
+        _lastTrailStamp = snapshot.lastUpdateMs;
+        uint32_t stamp = snapshot.lastUpdateMs;
+
+        for (uint16_t i = 0; i < snapshot.count; ++i) {
+            const AircraftData& ac = snapshot.aircraft[i];
+            if (ac.onGround || ac.hex[0] == '\0') continue;
+
+            float s = 0.0f, c = 0.0f;
+            fastSinCos(ac.bearingDeg, s, c);
+            float eastNm  = ac.distanceNm * s;
+            float northNm = ac.distanceNm * c;
+
+            int slot = -1;
+            int oldestSlot = 0;
+            uint32_t oldestTime = 0xFFFFFFFF;
+            for (int t = 0; t < MAX_AIRCRAFT; ++t) {
+                if (_trails[t].hex[0] != '\0' && strcmp(_trails[t].hex, ac.hex) == 0) {
+                    slot = t;
+                    break;
+                }
+                if (_trails[t].hex[0] == '\0') {
+                    oldestSlot = t;
+                    oldestTime = 0;
+                } else if (_trails[t].lastSeenMs < oldestTime) {
+                    oldestTime = _trails[t].lastSeenMs;
+                    oldestSlot = t;
+                }
+            }
+
+            if (slot < 0) {
+                slot = oldestSlot;
+                memset(&_trails[slot], 0, sizeof(TrailTrack));
+                strlcpy(_trails[slot].hex, ac.hex, sizeof(_trails[slot].hex));
+            }
+
+            TrailTrack& tr = _trails[slot];
+            bool shouldPush = (tr.count == 0);
+            if (!shouldPush) {
+                uint8_t prevIdx = (tr.head + TRAIL_POINTS - 1) % TRAIL_POINTS;
+                float dx = eastNm - tr.pts[prevIdx].eastNm;
+                float dy = northNm - tr.pts[prevIdx].northNm;
+                if ((dx * dx + dy * dy) >= (TRAIL_MIN_MOVE_NM * TRAIL_MIN_MOVE_NM)) {
+                    shouldPush = true;
+                }
+            }
+
+            if (shouldPush) {
+                tr.pts[tr.head].eastNm  = eastNm;
+                tr.pts[tr.head].northNm = northNm;
+                tr.head = static_cast<uint8_t>((tr.head + 1) % TRAIL_POINTS);
+                if (tr.count < TRAIL_POINTS) ++tr.count;
+            }
+            tr.lastSeenMs = stamp;
+            tr.visible = matchesFilter(ac, settings);
+        }
+
+        for (int t = 0; t < MAX_AIRCRAFT; ++t) {
+            if (_trails[t].hex[0] != '\0' && (stamp - _trails[t].lastSeenMs) > TRAIL_EXPIRE_MS) {
+                _trails[t].hex[0]  = '\0';
+                _trails[t].count   = 0;
+                _trails[t].head    = 0;
+                _trails[t].visible = false;
+            }
+        }
+    } else if (filterChanged) {
+        // Refresh cached O(1) visibility mask once when filter changes
+        for (int t = 0; t < MAX_AIRCRAFT; ++t) {
+            if (_trails[t].hex[0] == '\0') continue;
+            _trails[t].visible = false;
+            for (uint16_t i = 0; i < snapshot.count; ++i) {
+                if (strcmp(snapshot.aircraft[i].hex, _trails[t].hex) == 0) {
+                    _trails[t].visible = matchesFilter(snapshot.aircraft[i], settings);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void RadarUI::computeAircraftSpritePos(const AircraftData& ac, const AppSettings& settings,
+                                       uint32_t lastUpdateMs, uint32_t nowMs, float scale,
+                                       int16_t& x, int16_t& y) const {
+    float sb, cb;
+    fastSinCos(ac.bearingDeg, sb, cb);
+    float eastNm  = ac.distanceNm * sb;
+    float northNm = ac.distanceNm * cb;
+
+    if (settings.smoothMotion && !ac.onGround && ac.hasHeading && ac.speedKt > 10.0f && lastUpdateMs > 0) {
+        float dtSec = static_cast<float>(nowMs - lastUpdateMs) * 0.001f;
+        if (dtSec > 0.0f) {
+            if (dtSec > DEAD_RECKON_MAX_SEC) dtSec = DEAD_RECKON_MAX_SEC;
+            float movedNm = (ac.speedKt / 3600.0f) * dtSec;
+            float sh, ch;
+            fastSinCos(ac.headingDeg, sh, ch);
+            eastNm  += movedNm * sh;
+            northNm += movedNm * ch;
+        }
+    }
+
+    float maxR = static_cast<float>(settings.radiusNm);
+    float rSq = eastNm * eastNm + northNm * northNm;
+    if (maxR > 0.0f && rSq > (maxR * maxR)) {
+        float invR = maxR / sqrtf(rSq);
+        eastNm  *= invR;
+        northNm *= invR;
+    }
+
+    float rx, ry;
+    rotatePoint(eastNm, northNm, rx, ry);
+
+    x = static_cast<int16_t>(RADAR_CX + rx * scale);
+    y = static_cast<int16_t>(RADAR_CY - ry * scale);
 }
 
 uint16_t RadarUI::altitudeColor(const AircraftData& ac, bool blinkOn) const {
+    if (_activeTheme == THEME_NIGHT) {
+        if (ac.emergency && blinkOn) return COL_WHITE;
+        return ac.onGround ? 0x4000 : (ac.watched ? 0xF800 : 0xC000);
+    }
     if (ac.emergency && blinkOn) return COL_EMERGENCY;
     if (ac.onGround)             return COL_ALT_GND;
     if (ac.altitudeFt < 5000)    return COL_ALT_LOW;
@@ -156,178 +483,300 @@ uint16_t RadarUI::altitudeColor(const AircraftData& ac, bool blinkOn) const {
     return COL_ALT_HIGH;
 }
 
-void RadarUI::drawSweepBeam() {
-    // Draw trailing phosphor wedge behind leading sweep edge (clockwise).
-    constexpr int TRAIL_STEPS = 20;
-    for (int i = TRAIL_STEPS; i >= 1; --i) {
-        float ang = (_sweepAngleDeg - static_cast<float>(i) * 1.8f) * DEG2RAD_F;
-        int16_t ex = static_cast<int16_t>(RADAR_CX + sinf(ang) * (RADAR_RADIUS_PX - 1));
-        int16_t ey = static_cast<int16_t>(RADAR_CY - cosf(ang) * (RADAR_RADIUS_PX - 1));
+void RadarUI::drawSweepFan() {
+    struct Band { float backStart; float backEnd; uint16_t color; };
+    const Band bands[] = {
+        {32.0f, 22.0f, _palette.sweep1},
+        {22.0f, 13.0f, _palette.sweep2},
+        {13.0f,  6.0f, _palette.sweep3},
+        { 6.0f,  0.0f, _palette.sweep4}
+    };
 
-        uint16_t col = COL_SWEEP_1;
-        if (i <= 3)       col = COL_SWEEP_4;
-        else if (i <= 7)  col = COL_SWEEP_3;
-        else if (i <= 13) col = COL_SWEEP_2;
-
-        _sprite.drawLine(RADAR_CX, RADAR_CY, ex, ey, col);
+    const float r = static_cast<float>(RADAR_RADIUS_PX - 1);
+    for (const Band& b : bands) {
+        float s1, c1, s2, c2;
+        fastSinCos(_sweepAngleDeg - b.backStart, s1, c1);
+        fastSinCos(_sweepAngleDeg - b.backEnd, s2, c2);
+        _sprite.fillTriangle(RADAR_CX, RADAR_CY,
+                             static_cast<int16_t>(RADAR_CX + s1 * r),
+                             static_cast<int16_t>(RADAR_CY - c1 * r),
+                             static_cast<int16_t>(RADAR_CX + s2 * r),
+                             static_cast<int16_t>(RADAR_CY - c2 * r),
+                             b.color);
     }
 
-    float leadRad = _sweepAngleDeg * DEG2RAD_F;
-    int16_t lx = static_cast<int16_t>(RADAR_CX + sinf(leadRad) * (RADAR_RADIUS_PX - 1));
-    int16_t ly = static_cast<int16_t>(RADAR_CY - cosf(leadRad) * (RADAR_RADIUS_PX - 1));
-    _sprite.drawLine(RADAR_CX, RADAR_CY, lx, ly, COL_SWEEP_LEAD);
+    float ls, lc;
+    fastSinCos(_sweepAngleDeg, ls, lc);
+    _sprite.drawLine(RADAR_CX, RADAR_CY,
+                     static_cast<int16_t>(RADAR_CX + ls * r),
+                     static_cast<int16_t>(RADAR_CY - lc * r),
+                     _palette.sweepLead);
 }
 
-void RadarUI::drawRingsAndCrosshairs(const AppSettings& settings) {
-    // Concentric range rings (25%, 50%, 75%, 100%)
+void RadarUI::drawRingsAndCrosshairs(const AppSettings& settings, bool proxActive,
+                                     bool quietActive, bool blinkOn) {
+    const LangStrings& L = i18n(settings.language);
+
     for (int i = 1; i <= 3; ++i) {
-        int16_t r = (RADAR_RADIUS_PX * i) / 4;
-        _sprite.drawCircle(RADAR_CX, RADAR_CY, r, COL_GRID_RING);
+        _sprite.drawCircle(RADAR_CX, RADAR_CY, (RADAR_RADIUS_PX * i) / 4, _palette.gridRing);
     }
-    _sprite.drawCircle(RADAR_CX, RADAR_CY, RADAR_RADIUS_PX, COL_GRID_OUTER);
+    _sprite.drawCircle(RADAR_CX, RADAR_CY, RADAR_RADIUS_PX, _palette.gridOuter);
 
-    // Cardinal crosshairs
-    _sprite.drawFastHLine(RADAR_CX - RADAR_RADIUS_PX, RADAR_CY, RADAR_RADIUS_PX * 2, COL_GRID_AXIS);
-    _sprite.drawFastVLine(RADAR_CX, RADAR_CY - RADAR_RADIUS_PX, RADAR_RADIUS_PX * 2, COL_GRID_AXIS);
+    if (settings.proxAlertNm > 0 && settings.proxAlertNm < settings.radiusNm) {
+        int16_t pr = static_cast<int16_t>((static_cast<float>(settings.proxAlertNm) /
+                                           static_cast<float>(settings.radiusNm)) * RADAR_RADIUS_PX);
+        if (pr >= 6) {
+            if (proxActive) {
+                _sprite.drawCircle(RADAR_CX, RADAR_CY, pr, blinkOn ? _palette.proxRing : _palette.gridOuter);
+            } else {
+                for (int deg = 0; deg < 360; deg += 15) {
+                    float s, c;
+                    fastSinCos(static_cast<float>(deg), s, c);
+                    _sprite.drawPixel(static_cast<int16_t>(RADAR_CX + s * pr),
+                                      static_cast<int16_t>(RADAR_CY - c * pr),
+                                      _palette.gridOuter);
+                }
+            }
+        }
+    }
 
-    // Subtle 30-degree compass ticks on outer perimeter
+    _sprite.drawFastHLine(RADAR_CX - RADAR_RADIUS_PX, RADAR_CY, RADAR_RADIUS_PX * 2, _palette.gridRing);
+    _sprite.drawFastVLine(RADAR_CX, RADAR_CY - RADAR_RADIUS_PX, RADAR_RADIUS_PX * 2, _palette.gridRing);
+
     for (int deg = 0; deg < 360; deg += 30) {
-        float rad = static_cast<float>(deg) * DEG2RAD_F;
+        float s, c;
+        fastSinCos(static_cast<float>(deg), s, c);
         int16_t inner = (deg % 90 == 0) ? (RADAR_RADIUS_PX - 6) : (RADAR_RADIUS_PX - 3);
-        int16_t x1 = static_cast<int16_t>(RADAR_CX + sinf(rad) * inner);
-        int16_t y1 = static_cast<int16_t>(RADAR_CY - cosf(rad) * inner);
-        int16_t x2 = static_cast<int16_t>(RADAR_CX + sinf(rad) * RADAR_RADIUS_PX);
-        int16_t y2 = static_cast<int16_t>(RADAR_CY - cosf(rad) * RADAR_RADIUS_PX);
-        _sprite.drawLine(x1, y1, x2, y2, COL_GRID_OUTER);
+        _sprite.drawLine(static_cast<int16_t>(RADAR_CX + s * inner),
+                         static_cast<int16_t>(RADAR_CY - c * inner),
+                         static_cast<int16_t>(RADAR_CX + s * RADAR_RADIUS_PX),
+                         static_cast<int16_t>(RADAR_CY - c * RADAR_RADIUS_PX),
+                         _palette.gridOuter);
     }
 
-    // Cardinal compass labels
-    _sprite.setTextColor(COL_GRID_LABEL);
-    _sprite.setTextDatum(TC_DATUM);
-    _sprite.drawString("N", RADAR_CX, 1, 1);
-    _sprite.setTextDatum(BC_DATUM);
-    _sprite.drawString("S", RADAR_CX, RADAR_SIZE - 1, 1);
-    _sprite.setTextDatum(ML_DATUM);
-    _sprite.drawString("W", 1, RADAR_CY, 1);
-    _sprite.setTextDatum(MR_DATUM);
-    _sprite.drawString("E", RADAR_SIZE - 1, RADAR_CY, 1);
+    // Orbiting cardinal compass labels (stay accurate in Heading-Up mode!)
+    const char* dirs[4] = {"N", "E", "S", "W"};
+    const float dirAngles[4] = {0.0f, 90.0f, 180.0f, 270.0f};
+    _sprite.setTextColor(_palette.gridLabel);
+    _sprite.setTextDatum(MC_DATUM);
+    for (int i = 0; i < 4; ++i) {
+        float s, c;
+        fastSinCos(dirAngles[i] - _mapRotationDeg, s, c);
+        int16_t cx = static_cast<int16_t>(RADAR_CX + s * (RADAR_RADIUS_PX + 5));
+        int16_t cy = static_cast<int16_t>(RADAR_CY - c * (RADAR_RADIUS_PX + 5));
+        cx = constrain(cx, 5, RADAR_SIZE - 5);
+        cy = constrain(cy, 5, RADAR_SIZE - 5);
+        _sprite.drawString(dirs[i], cx, cy, 1);
+    }
 
-    // Range ring labels (half-radius and full-radius)
     char lbl[12];
     float halfDist = displayDistance(settings.radiusNm * 0.5f, settings.units);
     float fullDist = displayDistance(static_cast<float>(settings.radiusNm), settings.units);
-
     _sprite.setTextDatum(TL_DATUM);
-    _sprite.setTextColor(COL_GRID_LABEL);
     snprintf(lbl, sizeof(lbl), "%.0f", halfDist);
     _sprite.drawString(lbl, RADAR_CX + 3, RADAR_CY - (RADAR_RADIUS_PX / 2) + 2, 1);
-
     snprintf(lbl, sizeof(lbl), "%.0f%s", fullDist, distUnitLower(settings.units));
     _sprite.drawString(lbl, RADAR_CX + 3, RADAR_CY - RADAR_RADIUS_PX + 8, 1);
 
-    // Home marker at exact center
-    _sprite.fillCircle(RADAR_CX, RADAR_CY, 2, COL_SWEEP_LEAD);
+    // Subtle corner badges (filter, quiet hours, demo mode)
+    if (settings.altFilter != FILTER_ALL) {
+        _sprite.setTextDatum(TL_DATUM);
+        _sprite.setTextColor(_palette.proxRing);
+        _sprite.drawString(filterBadge(settings.altFilter, L), 2, 2, 1);
+    } else if (settings.minAltFt > 0 || settings.maxAltFt < 50000) {
+        _sprite.setTextDatum(TL_DATUM);
+        _sprite.setTextColor(_palette.proxRing);
+        _sprite.drawString("ALT", 2, 2, 1);
+    }
+    if (settings.demoMode) {
+        _sprite.setTextDatum(TR_DATUM);
+        _sprite.setTextColor(COL_WARN);
+        _sprite.drawString(L.demo, RADAR_SIZE - 2, 2, 1);
+    } else if (quietActive) {
+        _sprite.setTextDatum(TR_DATUM);
+        _sprite.setTextColor(_palette.gridLabel);
+        _sprite.drawString(L.quiet, RADAR_SIZE - 2, 2, 1);
+    }
+
+    _sprite.fillCircle(RADAR_CX, RADAR_CY, 2, (proxActive && blinkOn) ? _palette.proxRing : _palette.sweepLead);
 }
 
-void RadarUI::drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettings& settings, bool blinkOn) {
-    uint8_t labelsDrawn = 0;
+void RadarUI::drawAirports(const AppSettings& settings, float scale) {
+    float maxRSq = static_cast<float>(settings.radiusNm) * static_cast<float>(settings.radiusNm);
+    uint16_t markerCol = (_activeTheme == THEME_NIGHT) ? 0x8000 : COL_AIRPORT;
 
-    // Pass 1: Draw all aircraft markers & heading vectors
+    _sprite.setTextDatum(TL_DATUM);
+    _sprite.setTextColor(_palette.gridLabel);
+
+    for (size_t i = 0; i < MAX_AIRPORTS; ++i) {
+        const AirportMarker& ap = _airports[i];
+        if (!ap.valid) continue;
+        float rSq = ap.eastNm * ap.eastNm + ap.northNm * ap.northNm;
+        if (rSq > maxRSq) continue;
+
+        float rx, ry;
+        rotatePoint(ap.eastNm, ap.northNm, rx, ry);
+        int16_t x = static_cast<int16_t>(RADAR_CX + rx * scale);
+        int16_t y = static_cast<int16_t>(RADAR_CY - ry * scale);
+        _sprite.drawFastHLine(x - 3, y, 7, markerCol);
+        _sprite.drawFastVLine(x, y - 3, 7, markerCol);
+        _sprite.drawString(ap.code, x + 5, y - 3, 1);
+    }
+}
+
+void RadarUI::drawTrails(const AppSettings& settings, float scale) {
+    if (!settings.showTrails) return;
+
+    // O(1) visibility check — cached once per snapshot/filter change!
+    for (int t = 0; t < MAX_AIRCRAFT; ++t) {
+        const TrailTrack& tr = _trails[t];
+        if (tr.hex[0] == '\0' || !tr.visible || tr.count < 2) continue;
+
+        uint8_t startIdx = (tr.head + TRAIL_POINTS - tr.count) % TRAIL_POINTS;
+        for (uint8_t k = 0; k < tr.count; ++k) {
+            uint8_t idx = (startIdx + k) % TRAIL_POINTS;
+            float rx, ry;
+            rotatePoint(tr.pts[idx].eastNm, tr.pts[idx].northNm, rx, ry);
+            int16_t x = static_cast<int16_t>(RADAR_CX + rx * scale);
+            int16_t y = static_cast<int16_t>(RADAR_CY - ry * scale);
+            if (x < 6 || x >= RADAR_SIZE - 6 || y < 6 || y >= RADAR_SIZE - 6) continue;
+            uint16_t dotCol = (k + 2 >= tr.count) ? _palette.gridOuter : _palette.trailDim;
+            _sprite.drawPixel(x, y, dotCol);
+            if (k + 1 == tr.count) {
+                _sprite.drawPixel(x + 1, y, dotCol);
+            }
+        }
+    }
+}
+
+void RadarUI::drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettings& settings,
+                                  uint32_t nowMs, float scale, bool blinkOn) {
+    int16_t posX[MAX_AIRCRAFT];
+    int16_t posY[MAX_AIRCRAFT];
+    bool    visible[MAX_AIRCRAFT];
+
     for (uint16_t i = 0; i < snapshot.count; ++i) {
         const AircraftData& ac = snapshot.aircraft[i];
-        int16_t x = 0, y = 0;
-        projectToSprite(ac.bearingDeg, ac.distanceNm, settings.radiusNm, x, y);
-
         bool isLocked = (_hasLock && strcmp(ac.hex, _lockedHex) == 0);
+        visible[i] = isLocked || matchesFilter(ac, settings);
+        if (!visible[i]) continue;
+
+        int16_t x = 0, y = 0;
+        computeAircraftSpritePos(ac, settings, snapshot.lastUpdateMs, nowMs, scale, x, y);
+        posX[i] = x;
+        posY[i] = y;
+
         uint16_t col = altitudeColor(ac, blinkOn);
+        bool isMil = (ac.dbFlags & DBFLAG_MILITARY) != 0;
 
         if (ac.emergency && blinkOn) {
-            _sprite.drawCircle(x, y, 7, COL_EMERGENCY);
+            _sprite.drawCircle(x, y, 8, (_activeTheme == THEME_NIGHT) ? COL_WHITE : COL_EMERGENCY);
+        } else if (ac.watched && blinkOn) {
+            _sprite.drawCircle(x, y, 7, (_activeTheme == THEME_NIGHT) ? 0xF800 : COL_WATCHED);
+        } else if (isMil) {
+            uint16_t mCol = (_activeTheme == THEME_NIGHT) ? 0xC000 : COL_MILITARY;
+            _sprite.drawLine(x, y - 6, x + 6, y, mCol);
+            _sprite.drawLine(x + 6, y, x, y + 6, mCol);
+            _sprite.drawLine(x, y + 6, x - 6, y, mCol);
+            _sprite.drawLine(x - 6, y, x, y - 6, mCol);
         }
 
-        if (ac.hasHeading && !ac.onGround) {
-            float rad = ac.headingDeg * DEG2RAD_F;
-            float sinH = sinf(rad);
-            float cosH = cosf(rad);
+        if (ac.onGround || ac.category == CAT_GROUND) {
+            _sprite.fillRect(x - 2, y - 2, 4, 4, col);
+        } else if (ac.category == CAT_ROTOR) {
+            int16_t spin = blinkOn ? 4 : 3;
+            _sprite.drawFastHLine(x - spin, y, spin * 2 + 1, col);
+            _sprite.drawFastVLine(x, y - spin, spin * 2 + 1, col);
+            _sprite.fillCircle(x, y, 1, col);
+        } else if (ac.hasHeading) {
+            float sh, ch;
+            fastSinCos(ac.headingDeg - _mapRotationDeg, sh, ch);
 
-            // Directional chevron pointing along aircraft track
-            int16_t tipX = static_cast<int16_t>(x + sinH * 5.0f);
-            int16_t tipY = static_cast<int16_t>(y - cosH * 5.0f);
-            int16_t lX   = static_cast<int16_t>(x - sinH * 3.0f - cosH * 3.5f);
-            int16_t lY   = static_cast<int16_t>(y + cosH * 3.0f - sinH * 3.5f);
-            int16_t rX   = static_cast<int16_t>(x - sinH * 3.0f + cosH * 3.5f);
-            int16_t rY   = static_cast<int16_t>(y + cosH * 3.0f + sinH * 3.5f);
+            float tipLen  = (ac.category == CAT_HEAVY) ? 6.0f : ((ac.category == CAT_LIGHT) ? 4.5f : 5.0f);
+            float wingLen = (ac.category == CAT_HEAVY) ? 4.5f : ((ac.category == CAT_LIGHT) ? 2.4f : 3.5f);
+            float tailLen = (ac.category == CAT_HEAVY) ? 3.5f : 2.8f;
+
+            int16_t tipX = static_cast<int16_t>(x + sh * tipLen);
+            int16_t tipY = static_cast<int16_t>(y - ch * tipLen);
+            int16_t lX   = static_cast<int16_t>(x - sh * tailLen - ch * wingLen);
+            int16_t lY   = static_cast<int16_t>(y + ch * tailLen - sh * wingLen);
+            int16_t rX   = static_cast<int16_t>(x - sh * tailLen + ch * wingLen);
+            int16_t rY   = static_cast<int16_t>(y + ch * tailLen + sh * wingLen);
             _sprite.fillTriangle(tipX, tipY, lX, lY, rX, rY, col);
 
-            // Subtle speed leader tick
-            float leadLen = 6.0f + (ac.speedKt / 140.0f);
+            float leadLen = 6.0f + (ac.speedKt / 130.0f);
             if (leadLen > 12.0f) leadLen = 12.0f;
-            int16_t vx = static_cast<int16_t>(x + sinH * leadLen);
-            int16_t vy = static_cast<int16_t>(y - cosH * leadLen);
-            _sprite.drawLine(tipX, tipY, vx, vy, col);
+            _sprite.drawLine(tipX, tipY,
+                             static_cast<int16_t>(x + sh * leadLen),
+                             static_cast<int16_t>(y - ch * leadLen),
+                             col);
         } else {
-            _sprite.fillCircle(x, y, ac.onGround ? 2 : 3, col);
+            _sprite.fillCircle(x, y, 3, col);
         }
 
-        // Targeting reticle brackets on locked aircraft
         if (isLocked) {
-            int16_t s = blinkOn ? 8 : 7;
-            _sprite.drawFastHLine(x - s, y - s, 4, COL_LOCKED);
-            _sprite.drawFastVLine(x - s, y - s, 4, COL_LOCKED);
-            _sprite.drawFastHLine(x + s - 3, y - s, 4, COL_LOCKED);
-            _sprite.drawFastVLine(x + s, y - s, 4, COL_LOCKED);
-            _sprite.drawFastHLine(x - s, y + s, 4, COL_LOCKED);
-            _sprite.drawFastVLine(x - s, y + s - 3, 4, COL_LOCKED);
-            _sprite.drawFastHLine(x + s - 3, y + s, 4, COL_LOCKED);
-            _sprite.drawFastVLine(x + s, y + s - 3, 4, COL_LOCKED);
+            int16_t s = blinkOn ? 9 : 8;
+            uint16_t lCol = (_activeTheme == THEME_NIGHT) ? 0xF800 : COL_LOCKED;
+            _sprite.drawFastHLine(x - s, y - s, 4, lCol);
+            _sprite.drawFastVLine(x - s, y - s, 4, lCol);
+            _sprite.drawFastHLine(x + s - 3, y - s, 4, lCol);
+            _sprite.drawFastVLine(x + s, y - s, 4, lCol);
+            _sprite.drawFastHLine(x - s, y + s, 4, lCol);
+            _sprite.drawFastVLine(x - s, y + s - 3, 4, lCol);
+            _sprite.drawFastHLine(x + s - 3, y + s, 4, lCol);
+            _sprite.drawFastVLine(x + s, y + s - 3, 4, lCol);
         }
     }
 
-    // Pass 2: Callsign labels (locked aircraft first, then closest targets)
+    // Callsign labels with AABB collision avoidance
+    LabelRect used[MAX_CALLSIGN_LABELS];
+    uint8_t labelsDrawn = 0;
     _sprite.setTextDatum(TL_DATUM);
-    if (_hasLock) {
-        for (uint16_t i = 0; i < snapshot.count; ++i) {
-            const AircraftData& ac = snapshot.aircraft[i];
-            if (strcmp(ac.hex, _lockedHex) != 0) continue;
 
-            int16_t x = 0, y = 0;
-            projectToSprite(ac.bearingDeg, ac.distanceNm, settings.radiusNm, x, y);
-            int16_t lx = x + 9;
-            int16_t ly = y - 4;
-            if (lx > RADAR_SIZE - 46) lx = x - 48;
-            if (lx < 4) lx = 4;
-            if (ly < 10) ly = 10;
-            if (ly > RADAR_SIZE - 16) ly = RADAR_SIZE - 16;
-
-            _sprite.setTextColor(COL_LOCKED, COL_BLACK);
-            _sprite.drawString(ac.callsign, lx, ly, 1);
-            ++labelsDrawn;
-            break;
-        }
-    }
-
-    for (uint16_t i = 0; i < snapshot.count && labelsDrawn < MAX_CALLSIGN_LABELS; ++i) {
-        const AircraftData& ac = snapshot.aircraft[i];
-        if (_hasLock && strcmp(ac.hex, _lockedHex) == 0) continue;
-
-        int16_t x = 0, y = 0;
-        projectToSprite(ac.bearingDeg, ac.distanceNm, settings.radiusNm, x, y);
-        int16_t lx = x + 6;
+    auto tryDrawLabel = [&](uint16_t idx, uint16_t color, bool force) {
+        const AircraftData& ac = snapshot.aircraft[idx];
+        int16_t x = posX[idx];
+        int16_t y = posY[idx];
+        int16_t textW = static_cast<int16_t>(strlen(ac.callsign) * 6);
+        int16_t lx = x + (force ? 10 : 7);
         int16_t ly = y - 4;
-        if (lx > RADAR_SIZE - 44) lx = x - 44;
+        if (lx + textW > RADAR_SIZE - 4) lx = x - textW - 6;
         if (lx < 4) lx = 4;
         if (ly < 10) ly = 10;
         if (ly > RADAR_SIZE - 16) ly = RADAR_SIZE - 16;
 
-        _sprite.setTextColor(altitudeColor(ac, blinkOn));
+        LabelRect cand{lx, ly, textW, 9};
+        if (!force && !labelFits(used, labelsDrawn, cand)) return;
+        if (force) {
+            _sprite.setTextColor(color, COL_BLACK);
+        } else {
+            _sprite.setTextColor(color);
+        }
         _sprite.drawString(ac.callsign, lx, ly, 1);
-        ++labelsDrawn;
+        if (labelsDrawn < MAX_CALLSIGN_LABELS) {
+            used[labelsDrawn++] = cand;
+        }
+    };
+
+    if (_hasLock) {
+        for (uint16_t i = 0; i < snapshot.count; ++i) {
+            if (strcmp(snapshot.aircraft[i].hex, _lockedHex) == 0) {
+                tryDrawLabel(i, (_activeTheme == THEME_NIGHT) ? 0xF800 : COL_LOCKED, true);
+                break;
+            }
+        }
+    }
+
+    for (uint16_t i = 0; i < snapshot.count && labelsDrawn < MAX_CALLSIGN_LABELS; ++i) {
+        if (!visible[i]) continue;
+        if (_hasLock && strcmp(snapshot.aircraft[i].hex, _lockedHex) == 0) continue;
+        tryDrawLabel(i, altitudeColor(snapshot.aircraft[i], blinkOn), false);
     }
 }
 
 void RadarUI::drawRadarOverlayMessage(const char* line1, const char* line2, uint16_t color) {
-    _sprite.fillRoundRect(24, RADAR_CY - 24, RADAR_SIZE - 48, 48, 6, COL_BLACK);
-    _sprite.drawRoundRect(24, RADAR_CY - 24, RADAR_SIZE - 48, 48, 6, color);
+    _sprite.fillRoundRect(18, RADAR_CY - 24, RADAR_SIZE - 36, 48, 6, COL_BLACK);
+    _sprite.drawRoundRect(18, RADAR_CY - 24, RADAR_SIZE - 36, 48, 6, color);
     _sprite.setTextDatum(MC_DATUM);
     _sprite.setTextColor(color);
     _sprite.drawString(line1, RADAR_CX, RADAR_CY - 9, 2);
@@ -335,95 +784,189 @@ void RadarUI::drawRadarOverlayMessage(const char* line1, const char* line2, uint
     _sprite.drawString(line2, RADAR_CX, RADAR_CY + 11, 1);
 }
 
-void RadarUI::drawRadarFrame(const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs) {
+void RadarUI::drawRadarFrame(const RadarSnapshot& snapshot, const AppSettings& settings,
+                             bool quietActive, uint32_t nowMs) {
     if (!_spriteOk) return;
+    const LangStrings& L = i18n(settings.language);
 
     bool blinkOn = ((nowMs / 350UL) % 2UL) == 0UL;
+    float scale = (settings.radiusNm > 0)
+                      ? (static_cast<float>(RADAR_RADIUS_PX) / static_cast<float>(settings.radiusNm))
+                      : 1.0f;
+
+    bool proxActive = (settings.proxAlertNm > 0 &&
+                       snapshot.closestAirborneIdx >= 0 &&
+                       snapshot.closestAirborneIdx < static_cast<int16_t>(snapshot.count) &&
+                       snapshot.aircraft[snapshot.closestAirborneIdx].distanceNm <= static_cast<float>(settings.proxAlertNm));
 
     _sprite.fillSprite(COL_BLACK);
-    drawSweepBeam();
-    drawRingsAndCrosshairs(settings);
-    drawAircraftMarkers(snapshot, settings, blinkOn);
+    drawSweepFan();
+    drawRingsAndCrosshairs(settings, proxActive, quietActive, blinkOn);
+    drawAirports(settings, scale);
+    drawTrails(settings, scale);
+    drawAircraftMarkers(snapshot, settings, nowMs, scale, blinkOn);
 
-    if (snapshot.status == NET_NO_LOCATION) {
-        drawRadarOverlayMessage("SET HOME COORDS", "Tap CFG -> Enter Lat/Lon", COL_WARN);
-    } else if (snapshot.status == NET_WIFI_ERROR) {
-        drawRadarOverlayMessage("WIFI OFFLINE", "Tap CFG to reconnect", COL_ERROR);
+    if (snapshot.status == NET_NO_LOCATION && !settings.demoMode) {
+        drawRadarOverlayMessage(L.setCoords, L.tapCfgCoords, COL_WARN);
+    } else if (snapshot.status == NET_WIFI_ERROR && !settings.demoMode) {
+        drawRadarOverlayMessage(L.wifiOffline, L.tapCfgWifi, COL_ERROR);
     } else if (snapshot.status == NET_RATE_LIMITED) {
-        drawRadarOverlayMessage("RATE LIMITED", "HTTP 429 - Backing off", COL_WARN);
+        drawRadarOverlayMessage(L.rateLimited, L.backingOff, COL_WARN);
+    }
+
+    if (_toastText[0] != '\0' && static_cast<int32_t>(_toastUntilMs - nowMs) > 0) {
+        int16_t tw = static_cast<int16_t>(strlen(_toastText) * 6 + 16);
+        int16_t tx = RADAR_CX - tw / 2;
+        _sprite.fillRoundRect(tx, 16, tw, 17, 4, COL_BLACK);
+        _sprite.drawRoundRect(tx, 16, tw, 17, 4, _palette.sweepLead);
+        _sprite.setTextDatum(MC_DATUM);
+        _sprite.setTextColor(_palette.sweepLead);
+        _sprite.drawString(_toastText, RADAR_CX, 25, 1);
     }
 
     _sprite.pushSprite(RADAR_X, RADAR_Y);
 }
 
+void RadarUI::drawWifiBars(int16_t x, int16_t y, int8_t rssi, NetStatus status) {
+    if (status == NET_DEMO) return;
+    int bars = 0;
+    if (rssi > -60)      bars = 3;
+    else if (rssi > -72) bars = 2;
+    else if (rssi > -86) bars = 1;
+
+    for (int i = 0; i < 3; ++i) {
+        int16_t h = (i + 1) * 2 + 1;
+        uint16_t c = (i < bars) ? _palette.sweepLead : COL_BORDER;
+        _tft.fillRect(x + i * 4, y + (7 - h), 2, h, c);
+    }
+}
+
 void RadarUI::drawGearIcon(int16_t cx, int16_t cy, uint16_t color, uint16_t bg) {
     for (int deg = 0; deg < 360; deg += 45) {
-        float rad = static_cast<float>(deg) * DEG2RAD_F;
-        int16_t tx = static_cast<int16_t>(cx + cosf(rad) * 6.0f);
-        int16_t ty = static_cast<int16_t>(cy + sinf(rad) * 6.0f);
+        float s, c;
+        fastSinCos(static_cast<float>(deg), s, c);
+        int16_t tx = static_cast<int16_t>(cx + c * 6.0f);
+        int16_t ty = static_cast<int16_t>(cy + s * 6.0f);
         _tft.fillRect(tx - 1, ty - 1, 3, 3, color);
     }
     _tft.fillCircle(cx, cy, 5, color);
     _tft.fillCircle(cx, cy, 2, bg);
 }
 
-void RadarUI::drawButtons(const AppSettings& settings, bool highlightRange, bool highlightCfg) {
-    // Range cycle button
-    uint16_t rBg = highlightRange ? COL_SWEEP_3 : COL_BTN_BG;
+void RadarUI::drawMuteIcon(int16_t cx, int16_t cy, bool isMuted, uint16_t color, uint16_t bg) {
+    // Minimal speaker silhouette + sound wave or mute slash
+    _tft.fillRect(cx - 5, cy - 2, 3, 5, color);
+    _tft.fillTriangle(cx - 2, cy - 2, cx - 2, cy + 2, cx + 2, cy - 5, color);
+    _tft.fillTriangle(cx - 2, cy + 2, cx + 2, cy - 5, cx + 2, cy + 5, color);
+    if (isMuted) {
+        _tft.drawLine(cx - 6, cy - 6, cx + 6, cy + 6, COL_ERROR);
+        _tft.drawLine(cx - 5, cy - 6, cx + 6, cy + 5, COL_ERROR);
+    } else {
+        _tft.drawPixel(cx + 5, cy - 2, color);
+        _tft.drawFastVLine(cx + 5, cy - 1, 3, color);
+        _tft.drawPixel(cx + 5, cy + 2, color);
+    }
+    (void)bg;
+}
+
+void RadarUI::drawButtons(const AppSettings& settings, bool isMuted,
+                          bool highlightRange, bool highlightCfg) {
+    const LangStrings& L = i18n(settings.language);
+
+    uint16_t rBg = highlightRange ? _palette.sweep3 : COL_BTN_BG;
     _tft.fillRoundRect(BTN_RANGE_X, BTN_RANGE_Y, BTN_RANGE_W, BTN_RANGE_H, 4, rBg);
-    _tft.drawRoundRect(BTN_RANGE_X, BTN_RANGE_Y, BTN_RANGE_W, BTN_RANGE_H, 4, COL_GRID_OUTER);
+    _tft.drawRoundRect(BTN_RANGE_X, BTN_RANGE_Y, BTN_RANGE_W, BTN_RANGE_H, 4, _palette.gridOuter);
 
     char rLabel[16];
     float rVal = displayDistance(static_cast<float>(settings.radiusNm), settings.units);
     snprintf(rLabel, sizeof(rLabel), "%.0f %s", rVal, distUnitLabel(settings.units));
     _tft.setTextDatum(MC_DATUM);
-    _tft.setTextColor(COL_SWEEP_LEAD, rBg);
+    _tft.setTextColor(_palette.sweepLead, rBg);
     _tft.drawString(rLabel, BTN_RANGE_X + BTN_RANGE_W / 2, BTN_RANGE_Y + BTN_RANGE_H / 2 + 1, 2);
 
-    // Gear / Config Portal button
+    // Compact CFG button (left)
     uint16_t cBg = highlightCfg ? COL_BORDER : COL_BTN_CFG_BG;
     _tft.fillRoundRect(BTN_CFG_X, BTN_CFG_Y, BTN_CFG_W, BTN_CFG_H, 4, cBg);
     _tft.drawRoundRect(BTN_CFG_X, BTN_CFG_Y, BTN_CFG_W, BTN_CFG_H, 4, COL_BORDER);
-    drawGearIcon(BTN_CFG_X + 16, BTN_CFG_Y + BTN_CFG_H / 2, COL_WHITE, cBg);
+    drawGearIcon(BTN_CFG_X + 12, BTN_CFG_Y + BTN_CFG_H / 2, COL_WHITE, cBg);
     _tft.setTextDatum(ML_DATUM);
     _tft.setTextColor(COL_WHITE, cBg);
-    _tft.drawString("CFG", BTN_CFG_X + 28, BTN_CFG_Y + BTN_CFG_H / 2 + 1, 2);
+    _tft.drawString(L.cfg, BTN_CFG_X + 22, BTN_CFG_Y + BTN_CFG_H / 2 + 1, 1);
+
+    // 1-Tap Mute/Unmute button (right)
+    uint16_t mBg = isMuted ? 0x4000 : COL_BTN_CFG_BG;
+    _tft.fillRoundRect(BTN_MUTE_X, BTN_MUTE_Y, BTN_MUTE_W, BTN_MUTE_H, 4, mBg);
+    _tft.drawRoundRect(BTN_MUTE_X, BTN_MUTE_Y, BTN_MUTE_W, BTN_MUTE_H, 4, isMuted ? COL_ERROR : COL_BORDER);
+    drawMuteIcon(BTN_MUTE_X + BTN_MUTE_W / 2, BTN_MUTE_Y + BTN_MUTE_H / 2,
+                 isMuted, (settings.audioEnabled ? _palette.sweepLead : COL_TEXT_DIM), mBg);
 }
 
-void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs) {
-    // Clear dynamic region of sidebar above buttons
+void RadarUI::drawAgeLineOnly(const RadarSnapshot& snapshot, const AppSettings& settings,
+                              uint32_t nowMs, bool isStale) {
+    const LangStrings& L = i18n(settings.language);
+    int16_t sx = SIDEBAR_X + 5;
+    _tft.fillRect(sx, 57, SIDEBAR_W - 8, 11, COL_SIDEBAR_BG);
+    _tft.setTextDatum(TL_DATUM);
+    char ageBuf[24];
+    if (snapshot.status == NET_DEMO) {
+        strlcpy(ageBuf, "SIMULATED", sizeof(ageBuf));
+        _tft.setTextColor(COL_WARN, COL_SIDEBAR_BG);
+    } else if (snapshot.lastUpdateMs > 0) {
+        uint32_t ageSec = (nowMs - snapshot.lastUpdateMs) / 1000UL;
+        if (isStale) {
+            snprintf(ageBuf, sizeof(ageBuf), "%s %lus", L.stale, static_cast<unsigned long>(ageSec));
+            _tft.setTextColor(COL_WARN, COL_SIDEBAR_BG);
+        } else {
+            snprintf(ageBuf, sizeof(ageBuf), "UPD %lus", static_cast<unsigned long>(ageSec));
+            _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
+        }
+    } else {
+        strlcpy(ageBuf, L.waiting, sizeof(ageBuf));
+        _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
+    }
+    _tft.drawString(ageBuf, sx, 59, 1);
+}
+
+void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& settings,
+                          bool quietActive, bool sdMounted, uint32_t nowMs, bool proxActive, bool isStale) {
+    const LangStrings& L = i18n(settings.language);
     _tft.fillRect(SIDEBAR_X + 1, 0, SIDEBAR_W - 1, BTN_RANGE_Y - 3, COL_SIDEBAR_BG);
 
-    // Top Header
     _tft.setTextDatum(TL_DATUM);
-    _tft.setTextColor(COL_SWEEP_LEAD, COL_SIDEBAR_BG);
-    _tft.drawString("RADAR", SIDEBAR_X + 5, 6, 1);
+    _tft.setTextColor(_palette.sweepLead, COL_SIDEBAR_BG);
+    _tft.drawString(L.radar, SIDEBAR_X + 5, 6, 1);
+
+    drawWifiBars(SCREEN_W - 29, 5, snapshot.wifiRssi, snapshot.status);
 
     uint16_t dotCol = COL_TEXT_DIM;
     switch (snapshot.status) {
-        case NET_OK:           dotCol = COL_SWEEP_LEAD; break;
+        case NET_OK:           dotCol = isStale ? COL_WARN : _palette.sweepLead; break;
+        case NET_DEMO:
         case NET_CONNECTING:
         case NET_NO_LOCATION:
-        case NET_RATE_LIMITED: dotCol = COL_WARN;       break;
+        case NET_RATE_LIMITED: dotCol = COL_WARN;  break;
         case NET_WIFI_ERROR:
         case NET_HTTP_ERROR:
-        case NET_JSON_ERROR:   dotCol = COL_ERROR;      break;
-        default:               dotCol = COL_TEXT_DIM;   break;
+        case NET_JSON_ERROR:   dotCol = COL_ERROR; break;
+        default:               break;
     }
-    _tft.fillCircle(SCREEN_W - 10, 9, 4, dotCol);
+    _tft.fillCircle(SCREEN_W - 9, 9, 4, dotCol);
 
-    // Aircraft count line
     char countBuf[24];
-    if (snapshot.totalInRange > snapshot.count) {
+    if (snapshot.watchCount > 0) {
+        snprintf(countBuf, sizeof(countBuf), "%u AC %uW", snapshot.count, snapshot.watchCount);
+    } else if (snapshot.totalInRange > snapshot.count) {
         snprintf(countBuf, sizeof(countBuf), "%u/%u AC", snapshot.count, snapshot.totalInRange);
+    } else if (snapshot.milCount > 0) {
+        snprintf(countBuf, sizeof(countBuf), "%u AC %uM", snapshot.count, snapshot.milCount);
     } else {
-        snprintf(countBuf, sizeof(countBuf), "%u AC  %s", snapshot.count, sourceBadge(settings.sourceMode));
+        snprintf(countBuf, sizeof(countBuf), "%u AC %s%s", snapshot.count,
+                 sourceBadge(settings.sourceMode, snapshot.status), sdMounted ? "*" : "");
     }
     _tft.setTextColor(COL_WHITE, COL_SIDEBAR_BG);
     _tft.drawString(countBuf, SIDEBAR_X + 5, 19, 1);
     _tft.drawFastHLine(SIDEBAR_X + 4, 31, SIDEBAR_W - 8, COL_BORDER);
 
-    // Find locked aircraft if active
     const AircraftData* locked = nullptr;
     if (_hasLock) {
         for (uint16_t i = 0; i < snapshot.count; ++i) {
@@ -436,115 +979,144 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
 
     int16_t sx = SIDEBAR_X + 5;
     if (locked != nullptr) {
-        // Callsign header
-        _tft.setTextColor(locked->emergency ? COL_EMERGENCY : COL_LOCKED, COL_SIDEBAR_BG);
-        _tft.drawString(locked->callsign, sx, 36, 2);
+        bool isMil = (locked->dbFlags & DBFLAG_MILITARY) != 0;
+        uint16_t csCol = locked->emergency ? COL_EMERGENCY
+                        : locked->watched  ? COL_WATCHED
+                        : isMil            ? COL_MILITARY
+                                           : COL_LOCKED;
+        _tft.setTextColor(csCol, COL_SIDEBAR_BG);
+        _tft.drawString(locked->callsign, sx, 34, 2);
 
-        // Type + ICAO hex (or emergency squawk)
-        char meta[24];
+        char line2[24];
+        bool infoMatches = (snapshot.route.fetched && snapshot.route.found &&
+                            ((snapshot.route.hex[0] != '\0' && strcmp(snapshot.route.hex, locked->hex) == 0) ||
+                             strcmp(snapshot.route.callsign, locked->callsign) == 0));
+
         if (locked->emergency) {
-            snprintf(meta, sizeof(meta), "SQK %s!", locked->squawk[0] ? locked->squawk : "EMG");
+            snprintf(line2, sizeof(line2), "SQK %s!", locked->squawk[0] ? locked->squawk : "EMG");
             _tft.setTextColor(COL_EMERGENCY, COL_SIDEBAR_BG);
+        } else if (infoMatches && !snapshot.route.isAircraftFallback) {
+            snprintf(line2, sizeof(line2), "%s>%s %s",
+                     snapshot.route.origin, snapshot.route.dest, locked->type);
+            _tft.setTextColor(_palette.sweepLead, COL_SIDEBAR_BG);
+        } else if (infoMatches && snapshot.route.model[0] != '\0') {
+            strlcpy(line2, snapshot.route.model, 14);
+            _tft.setTextColor(isMil ? COL_MILITARY : _palette.sweepLead, COL_SIDEBAR_BG);
+        } else if (isMil) {
+            snprintf(line2, sizeof(line2), "MIL %s", locked->type[0] ? locked->type : locked->hex);
+            _tft.setTextColor(COL_MILITARY, COL_SIDEBAR_BG);
         } else if (locked->type[0] != '\0') {
-            snprintf(meta, sizeof(meta), "%s %s", locked->type, locked->hex);
+            snprintf(line2, sizeof(line2), "%s %s", locked->type, locked->hex);
             _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
         } else {
-            snprintf(meta, sizeof(meta), "HEX %s", locked->hex);
+            snprintf(line2, sizeof(line2), "HEX %s", locked->hex);
             _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
         }
-        _tft.drawString(meta, sx, 55, 1);
+        _tft.drawString(line2, sx, 52, 1);
 
-        _tft.drawFastHLine(SIDEBAR_X + 4, 67, SIDEBAR_W - 8, COL_BORDER);
+        if (locked->watched) {
+            _tft.setTextColor(COL_WATCHED, COL_SIDEBAR_BG);
+            _tft.drawString("WATCH MATCH", sx, 62, 1);
+        } else if (infoMatches && snapshot.route.airline[0] != '\0') {
+            char airlineShort[14];
+            strlcpy(airlineShort, snapshot.route.airline, sizeof(airlineShort));
+            _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
+            _tft.drawString(airlineShort, sx, 62, 1);
+        } else if (locked->squawk[0] != '\0') {
+            char sqkLine[16];
+            snprintf(sqkLine, sizeof(sqkLine), "SQK %s%s", locked->squawk, isMil ? " MIL" : "");
+            _tft.setTextColor(isMil ? COL_MILITARY : COL_TEXT_DIM, COL_SIDEBAR_BG);
+            _tft.drawString(sqkLine, sx, 62, 1);
+        }
+        _tft.drawFastHLine(SIDEBAR_X + 4, 72, SIDEBAR_W - 8, COL_BORDER);
 
         char val[24];
-        // Distance
         _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
-        _tft.drawString("DIST", sx, 72, 1);
-        snprintf(val, sizeof(val), "%.1f %s",
+        _tft.drawString(locked->approaching ? L.distBrgIn : L.distBrg, sx, 76, 1);
+        snprintf(val, sizeof(val), "%.1f%s %03.0fd",
                  displayDistance(locked->distanceNm, settings.units),
-                 distUnitLower(settings.units));
-        _tft.setTextColor(COL_WHITE, COL_SIDEBAR_BG);
-        _tft.drawString(val, sx, 82, 1);
+                 distUnitLower(settings.units),
+                 locked->bearingDeg);
+        _tft.setTextColor(locked->approaching ? _palette.sweepLead : COL_WHITE, COL_SIDEBAR_BG);
+        _tft.drawString(val, sx, 86, 1);
 
-        // Altitude + vertical trend arrow
         _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
-        _tft.drawString("ALT", sx, 97, 1);
+        _tft.drawString(L.alt, sx, 100, 1);
         if (locked->onGround) {
-            strlcpy(val, "GROUND", sizeof(val));
+            strlcpy(val, L.ground, sizeof(val));
         } else {
-            snprintf(val, sizeof(val), "%ld ft", static_cast<long>(locked->altitudeFt));
+            formatAltitude(locked->altitudeFt, val, sizeof(val));
         }
         uint16_t altCol = altitudeColor(*locked, false);
         _tft.setTextColor(altCol, COL_SIDEBAR_BG);
-        _tft.drawString(val, sx, 107, 1);
+        _tft.drawString(val, sx, 110, 1);
         if (!locked->onGround) {
-            drawTriangleArrow(_tft, SCREEN_W - 10, 107, locked->vertRateFpm, altCol);
+            drawTriangleArrow(_tft, SCREEN_W - 10, 110, locked->vertRateFpm, altCol);
         }
 
-        // Speed
         _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
-        _tft.drawString("SPD", sx, 122, 1);
+        _tft.drawString(L.spd, sx, 124, 1);
         snprintf(val, sizeof(val), "%.0f %s",
                  displaySpeed(locked->speedKt, settings.units),
                  speedUnitLower(settings.units));
         _tft.setTextColor(COL_WHITE, COL_SIDEBAR_BG);
-        _tft.drawString(val, sx, 132, 1);
+        _tft.drawString(val, sx, 134, 1);
 
-        // Heading
         _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
-        _tft.drawString("HDG", sx, 147, 1);
+        _tft.drawString(L.hdgVs, sx, 148, 1);
         if (locked->hasHeading) {
-            snprintf(val, sizeof(val), "%03.0f deg", locked->headingDeg);
+            snprintf(val, sizeof(val), "%03.0fd %+d", locked->headingDeg, static_cast<int>(locked->vertRateFpm));
         } else {
-            strlcpy(val, "---", sizeof(val));
+            snprintf(val, sizeof(val), "--- %+d", static_cast<int>(locked->vertRateFpm));
         }
         _tft.setTextColor(COL_WHITE, COL_SIDEBAR_BG);
-        _tft.drawString(val, sx, 157, 1);
+        _tft.drawString(val, sx, 158, 1);
+    } else if (_hasLock) {
+        _tft.setTextColor(COL_WARN, COL_SIDEBAR_BG);
+        _tft.drawString(_lockedCallsign, sx, 40, 2);
+        _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
+        _tft.drawString(L.holding, sx, 64, 1);
     } else {
-        // Summary view when no aircraft is locked
         const char* statusText = "IDLE";
         uint16_t statusCol = COL_TEXT_DIM;
+        char httpBuf[16];
         switch (snapshot.status) {
-            case NET_OK:           statusText = "LIVE";     statusCol = COL_SWEEP_LEAD; break;
-            case NET_CONNECTING:   statusText = "SYNC...";  statusCol = COL_WARN;       break;
-            case NET_NO_LOCATION:  statusText = "NO LOC";   statusCol = COL_WARN;       break;
-            case NET_WIFI_ERROR:   statusText = "NO WIFI";  statusCol = COL_ERROR;      break;
-            case NET_HTTP_ERROR:   statusText = "HTTP ERR"; statusCol = COL_ERROR;      break;
-            case NET_JSON_ERROR:   statusText = "JSON ERR"; statusCol = COL_ERROR;      break;
-            case NET_RATE_LIMITED: statusText = "HTTP 429"; statusCol = COL_WARN;       break;
+            case NET_OK:           statusText = isStale ? L.stale : L.live; statusCol = isStale ? COL_WARN : _palette.sweepLead; break;
+            case NET_DEMO:         statusText = L.demo;   statusCol = COL_WARN;  break;
+            case NET_CONNECTING:   statusText = L.sync;   statusCol = COL_WARN;  break;
+            case NET_NO_LOCATION:  statusText = L.noLoc;  statusCol = COL_WARN;  break;
+            case NET_WIFI_ERROR:   statusText = L.noWifi; statusCol = COL_ERROR; break;
+            case NET_HTTP_ERROR:
+                snprintf(httpBuf, sizeof(httpBuf), "HTTP %d", snapshot.lastHttpCode);
+                statusText = httpBuf;
+                statusCol = COL_ERROR;
+                break;
+            case NET_JSON_ERROR:   statusText = "JSON ERR"; statusCol = COL_ERROR; break;
+            case NET_RATE_LIMITED: statusText = "HTTP 429"; statusCol = COL_WARN;  break;
             default:               break;
         }
         _tft.setTextColor(statusCol, COL_SIDEBAR_BG);
         _tft.drawString(statusText, sx, 38, 2);
 
-        char ageBuf[24];
-        if (snapshot.lastUpdateMs > 0) {
-            uint32_t ageSec = (nowMs - snapshot.lastUpdateMs) / 1000UL;
-            snprintf(ageBuf, sizeof(ageBuf), "UPD %lus ago", static_cast<unsigned long>(ageSec));
-        } else {
-            strlcpy(ageBuf, "WAITING...", sizeof(ageBuf));
-        }
-        _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
-        _tft.drawString(ageBuf, sx, 59, 1);
+        drawAgeLineOnly(snapshot, settings, nowMs, isStale);
 
-        // Closest aircraft preview (array is sorted ascending by distance)
-        if (snapshot.count > 0) {
-            const AircraftData& nearest = snapshot.aircraft[0];
-            _tft.drawFastHLine(SIDEBAR_X + 4, 72, SIDEBAR_W - 8, COL_BORDER);
-            _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
-            _tft.drawString("NEAREST", sx, 78, 1);
+        if (snapshot.closestAirborneIdx >= 0 && snapshot.closestAirborneIdx < static_cast<int16_t>(snapshot.count)) {
+            const AircraftData& nearest = snapshot.aircraft[snapshot.closestAirborneIdx];
+            _tft.drawFastHLine(SIDEBAR_X + 4, 72, SIDEBAR_W - 8, proxActive ? _palette.proxRing : COL_BORDER);
+            _tft.setTextColor(proxActive ? _palette.proxRing : COL_TEXT_DIM, COL_SIDEBAR_BG);
+            _tft.drawString(proxActive ? L.proxAlert : L.nearest, sx, 78, 1);
             _tft.setTextColor(altitudeColor(nearest, false), COL_SIDEBAR_BG);
             _tft.drawString(nearest.callsign, sx, 90, 1);
 
             char nDist[24];
-            snprintf(nDist, sizeof(nDist), "%.1f %s",
+            snprintf(nDist, sizeof(nDist), "%.1f%s%s",
                      displayDistance(nearest.distanceNm, settings.units),
-                     distUnitLower(settings.units));
+                     distUnitLower(settings.units),
+                     nearest.approaching ? " IN" : "");
             _tft.setTextColor(COL_WHITE, COL_SIDEBAR_BG);
             _tft.drawString(nDist, sx, 102, 1);
         }
 
-        // Altitude color legend (tiny, clean)
         _tft.drawFastHLine(SIDEBAR_X + 4, 118, SIDEBAR_W - 8, COL_BORDER);
         _tft.fillCircle(sx + 3, 127, 2, COL_ALT_LOW);
         _tft.setTextColor(COL_TEXT_DIM, COL_SIDEBAR_BG);
@@ -559,22 +1131,37 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
 
         _tft.fillCircle(sx + 3, 149, 2, COL_ALT_HIGH);
         _tft.drawString("38k+", sx + 9, 146, 1);
+        _tft.fillRect(sx + 38, 147, 5, 5, COL_MILITARY);
+        _tft.drawString("MIL", sx + 46, 146, 1);
 
-        _tft.setTextColor(COL_GRID_LABEL, COL_SIDEBAR_BG);
-        _tft.drawString("TAP AC DOT", sx, 162, 1);
+        _tft.setTextColor(_palette.gridLabel, COL_SIDEBAR_BG);
+        _tft.drawString(L.holdHint, sx, 162, 1);
     }
 
     _lastCount       = snapshot.count;
     _lastRadiusNm    = settings.radiusNm;
     _lastUnits       = settings.units;
+    _lastLang        = settings.language;
+    _lastTheme       = _activeTheme;
+    _lastFilter      = settings.altFilter;
+    _lastMinAlt      = settings.minAltFt;
+    _lastMaxAlt      = settings.maxAltFt;
+    _lastRssi        = snapshot.wifiRssi;
     _lastStatus      = snapshot.status;
     _lastUpdateStamp = snapshot.lastUpdateMs;
+    _lastProxActive  = proxActive;
+    _lastQuietActive = quietActive;
+    _lastSdMounted   = sdMounted;
     strlcpy(_lastLockedHex, _lockedHex, sizeof(_lastLockedHex));
+    snprintf(_lastInfoKey, sizeof(_lastInfoKey), "%s%s%s%d",
+             snapshot.route.origin, snapshot.route.dest, snapshot.route.model,
+             snapshot.route.found ? 1 : 0);
     _lastSidebarMs   = nowMs;
     _sidebarDirty    = false;
 }
 
-void RadarUI::render(const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs) {
+void RadarUI::render(const RadarSnapshot& snapshot, const AppSettings& settings,
+                     bool quietActive, bool isMuted, bool sdMounted, uint32_t nowMs) {
     if (_lastFrameMs == 0) _lastFrameMs = nowMs;
     float dtSec = static_cast<float>(nowMs - _lastFrameMs) * 0.001f;
     if (dtSec > 0.25f) dtSec = 0.25f;
@@ -585,66 +1172,129 @@ void RadarUI::render(const RadarSnapshot& snapshot, const AppSettings& settings,
         _sweepAngleDeg -= 360.0f;
     }
 
-    // Release lock automatically if the locked aircraft leaves range.
+    updateTrails(snapshot, settings);
+
+    // Determine Heading-Up map rotation when a target is locked
+    _mapRotationDeg = 0.0f;
     if (_hasLock) {
         bool stillPresent = false;
         for (uint16_t i = 0; i < snapshot.count; ++i) {
             if (strcmp(snapshot.aircraft[i].hex, _lockedHex) == 0) {
                 stillPresent = true;
+                _lockedLastSeenMs = nowMs;
+                strlcpy(_lockedCallsign, snapshot.aircraft[i].callsign, sizeof(_lockedCallsign));
+                if (settings.headingUp && snapshot.aircraft[i].hasHeading && !snapshot.aircraft[i].onGround) {
+                    _mapRotationDeg = snapshot.aircraft[i].headingDeg;
+                }
                 break;
             }
         }
-        if (!stillPresent && snapshot.status == NET_OK) {
+        if (!stillPresent && (snapshot.status == NET_OK || snapshot.status == NET_DEMO) &&
+            (nowMs - _lockedLastSeenMs) > LOCK_GRACE_MS) {
             clearSelection();
         }
     }
 
-    drawRadarFrame(snapshot, settings, nowMs);
+    drawRadarFrame(snapshot, settings, quietActive, nowMs);
 
-    bool needSidebar = _sidebarDirty ||
-                       _lastCount != snapshot.count ||
-                       _lastRadiusNm != settings.radiusNm ||
-                       _lastUnits != settings.units ||
-                       _lastStatus != snapshot.status ||
-                       _lastUpdateStamp != snapshot.lastUpdateMs ||
-                       strcmp(_lastLockedHex, _lockedHex) != 0 ||
-                       (nowMs - _lastSidebarMs >= 1000UL);
+    bool isStale = isDataStale(snapshot, settings, nowMs);
+    bool proxActive = (settings.proxAlertNm > 0 &&
+                       snapshot.closestAirborneIdx >= 0 &&
+                       snapshot.closestAirborneIdx < static_cast<int16_t>(snapshot.count) &&
+                       snapshot.aircraft[snapshot.closestAirborneIdx].distanceNm <= static_cast<float>(settings.proxAlertNm));
 
-    if (needSidebar) {
-        drawSidebar(snapshot, settings, nowMs);
-        drawButtons(settings);
+    char infoKey[24];
+    snprintf(infoKey, sizeof(infoKey), "%s%s%s%d",
+             snapshot.route.origin, snapshot.route.dest, snapshot.route.model,
+             snapshot.route.found ? 1 : 0);
+
+    bool needFullSidebar = _sidebarDirty ||
+                           _lastCount != snapshot.count ||
+                           _lastRadiusNm != settings.radiusNm ||
+                           _lastUnits != settings.units ||
+                           _lastLang != settings.language ||
+                           _lastTheme != _activeTheme ||
+                           _lastFilter != settings.altFilter ||
+                           _lastMinAlt != settings.minAltFt ||
+                           _lastMaxAlt != settings.maxAltFt ||
+                           _lastStatus != snapshot.status ||
+                           _lastUpdateStamp != snapshot.lastUpdateMs ||
+                           _lastProxActive != proxActive ||
+                           _lastQuietActive != quietActive ||
+                           _lastSdMounted != sdMounted ||
+                           abs(static_cast<int>(_lastRssi) - static_cast<int>(snapshot.wifiRssi)) >= 8 ||
+                           strcmp(_lastLockedHex, _lockedHex) != 0 ||
+                           strcmp(_lastInfoKey, infoKey) != 0;
+
+    if (needFullSidebar) {
+        drawSidebar(snapshot, settings, quietActive, sdMounted, nowMs, proxActive, isStale);
+    } else if (!_hasLock && (nowMs - _lastSidebarMs >= 1000UL)) {
+        drawAgeLineOnly(snapshot, settings, nowMs, isStale);
+        _lastSidebarMs = nowMs;
+    }
+
+    if (_buttonsDirty || _lastRadiusNm != settings.radiusNm ||
+        _lastUnits != settings.units || _lastLang != settings.language || _lastMuted != isMuted) {
+        _lastMuted = isMuted;
+        drawButtons(settings, isMuted);
+        _buttonsDirty = false;
     }
 }
 
-UiAction RadarUI::handleTap(int16_t sx, int16_t sy, const RadarSnapshot& snapshot,
-                            const AppSettings& settings) {
-    // 1. Check Range cycle button
-    if (hitRect(sx, sy, BTN_RANGE_X - 2, BTN_RANGE_Y - 2, BTN_RANGE_W + 4, BTN_RANGE_H + 4)) {
-        drawButtons(settings, true, false);
+UiAction RadarUI::handleTouch(bool isLongPress, int16_t sx, int16_t sy,
+                              const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs) {
+    if (isLongPress) {
+        if (hitRect(sx, sy, BTN_RANGE_X - 2, BTN_RANGE_Y - 2, BTN_RANGE_W + 4, BTN_RANGE_H + 4)) {
+            _sidebarDirty = true;
+            return UI_ACTION_CYCLE_FILTER;
+        }
+        if (hitRect(sx, sy, BTN_CFG_X - 2, BTN_CFG_Y - 2, BTN_CFG_W + 2, BTN_CFG_H + 4)) {
+            _sidebarDirty = true;
+            _buttonsDirty = true;
+            return UI_ACTION_CYCLE_THEME;
+        }
+        return UI_ACTION_NONE;
+    }
+
+    if (hitRect(sx, sy, HDR_UNITS_X, HDR_UNITS_Y, HDR_UNITS_W, HDR_UNITS_H)) {
         _sidebarDirty = true;
+        _buttonsDirty = true;
+        return UI_ACTION_TOGGLE_UNITS;
+    }
+
+    if (hitRect(sx, sy, BTN_RANGE_X - 2, BTN_RANGE_Y - 2, BTN_RANGE_W + 4, BTN_RANGE_H + 4)) {
+        drawButtons(settings, _lastMuted, true, false);
+        _sidebarDirty = true;
+        _buttonsDirty = true;
         return UI_ACTION_CYCLE_RADIUS;
     }
 
-    // 2. Check Gear / Config button
-    if (hitRect(sx, sy, BTN_CFG_X - 2, BTN_CFG_Y - 2, BTN_CFG_W + 4, BTN_CFG_H + 4)) {
-        drawButtons(settings, false, true);
+    if (hitRect(sx, sy, BTN_CFG_X - 2, BTN_CFG_Y - 2, BTN_CFG_W + 2, BTN_CFG_H + 4)) {
+        drawButtons(settings, _lastMuted, false, true);
         _sidebarDirty = true;
+        _buttonsDirty = true;
         return UI_ACTION_OPEN_CONFIG;
     }
 
-    // 3. Check tap inside radar area -> lock closest aircraft within tap tolerance
+    if (hitRect(sx, sy, BTN_MUTE_X - 1, BTN_MUTE_Y - 2, BTN_MUTE_W + 3, BTN_MUTE_H + 4)) {
+        _buttonsDirty = true;
+        return UI_ACTION_TOGGLE_MUTE;
+    }
+
     if (hitRect(sx, sy, RADAR_X, RADAR_Y, RADAR_SIZE, RADAR_SIZE)) {
         int16_t localX = sx - RADAR_X;
         int16_t localY = sy - RADAR_Y;
+        float scale = (settings.radiusNm > 0)
+                          ? (static_cast<float>(RADAR_RADIUS_PX) / static_cast<float>(settings.radiusNm))
+                          : 1.0f;
 
         int32_t bestDistSq = AIRCRAFT_TAP_RADIUS * AIRCRAFT_TAP_RADIUS;
         int bestIdx = -1;
 
         for (uint16_t i = 0; i < snapshot.count; ++i) {
+            if (!matchesFilter(snapshot.aircraft[i], settings)) continue;
             int16_t ax = 0, ay = 0;
-            projectToSprite(snapshot.aircraft[i].bearingDeg,
-                            snapshot.aircraft[i].distanceNm,
-                            settings.radiusNm, ax, ay);
+            computeAircraftSpritePos(snapshot.aircraft[i], settings, snapshot.lastUpdateMs, nowMs, scale, ax, ay);
             int32_t dx = localX - ax;
             int32_t dy = localY - ay;
             int32_t dSq = dx * dx + dy * dy;
@@ -656,6 +1306,8 @@ UiAction RadarUI::handleTap(int16_t sx, int16_t sy, const RadarSnapshot& snapsho
 
         if (bestIdx >= 0) {
             strlcpy(_lockedHex, snapshot.aircraft[bestIdx].hex, sizeof(_lockedHex));
+            strlcpy(_lockedCallsign, snapshot.aircraft[bestIdx].callsign, sizeof(_lockedCallsign));
+            _lockedLastSeenMs = nowMs;
             _hasLock = true;
             _sidebarDirty = true;
             return UI_ACTION_TARGET_SELECTED;
@@ -667,7 +1319,6 @@ UiAction RadarUI::handleTap(int16_t sx, int16_t sy, const RadarSnapshot& snapsho
         }
     }
 
-    // 4. Tapping the sidebar info card clears any active selection
     if (_hasLock && hitRect(sx, sy, SIDEBAR_X, 32, SIDEBAR_W, BTN_RANGE_Y - 36)) {
         clearSelection();
         return UI_ACTION_TARGET_CLEARED;
@@ -679,5 +1330,6 @@ UiAction RadarUI::handleTap(int16_t sx, int16_t sy, const RadarSnapshot& snapsho
 void RadarUI::clearSelection() {
     _hasLock = false;
     _lockedHex[0] = '\0';
+    _lockedCallsign[0] = '\0';
     _sidebarDirty = true;
 }

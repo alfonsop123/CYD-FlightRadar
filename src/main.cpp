@@ -1,10 +1,17 @@
 #include <Arduino.h>
 #include <TFT_eSPI.h>
+#include <WiFi.h>
+#include <ctime>
 
 #include "adsb_client.h"
+#include "audio_alerts.h"
 #include "config.h"
+#include "i18n.h"
+#include "lan_web.h"
+#include "ota_updater.h"
 #include "portal.h"
 #include "radar_ui.h"
+#include "sd_logger.h"
 #include "settings.h"
 #include "touch_manager.h"
 
@@ -15,36 +22,195 @@ RadarUI       g_ui(g_tft);
 AppSettings   g_settings;
 RadarSnapshot g_snapshot;
 
-constexpr uint32_t FRAME_INTERVAL_MS = 40;  // ~25 FPS smooth radar sweep
-uint32_t g_lastRenderMs = 0;
+constexpr uint32_t LDR_SAMPLE_MS     = 120;
+constexpr uint32_t WIFI_RECONNECT_MS = 30000;
+constexpr uint32_t DIAG_INTERVAL_MS  = 15000;
+
+uint32_t g_lastRenderMs    = 0;
+uint32_t g_lastLdrMs       = 0;
+uint32_t g_lastReconnectMs = 0;
+uint32_t g_lastDiagMs      = 0;
+uint32_t g_framesInWindow  = 0;
+float    g_currentFps      = 0.0f;
+float    g_smoothedDuty    = BL_DEFAULT_DUTY;
+bool     g_lastQuietActive = false;
+bool     g_tempMuted       = false;
+
+uint32_t frameIntervalMs() {
+    uint8_t fps = g_settings.fpsCap;
+    if (fps <= 15) return 66;
+    if (fps <= 24) return 41;
+    return 33;  // 30 FPS
+}
+
+const char* themeLabel(uint8_t theme, const LangStrings& L) {
+    switch (theme) {
+        case THEME_AMBER:   return L.thmAmber;
+        case THEME_CYAN:    return L.thmCyan;
+        case THEME_STEALTH: return L.thmStealth;
+        case THEME_NIGHT:   return L.thmNight;
+        case THEME_GREEN:
+        default:            return L.thmGreen;
+    }
+}
+
+const char* filterLabel(uint8_t filter, const LangStrings& L) {
+    switch (filter) {
+        case FILTER_AIR:   return L.fltAir;
+        case FILTER_LOW:   return L.fltLow;
+        case FILTER_HIGH:  return L.fltHigh;
+        case FILTER_MIL:   return L.fltMil;
+        case FILTER_WATCH: return L.fltWatch;
+        case FILTER_ALL:
+        default:           return L.fltAll;
+    }
+}
+
+void setRgbLed(bool r, bool g, bool b) {
+    digitalWrite(CYD_LED_R, r ? LOW : HIGH);
+    digitalWrite(CYD_LED_G, g ? LOW : HIGH);
+    digitalWrite(CYD_LED_B, b ? LOW : HIGH);
+}
+
+void applyBacklightImmediate(uint8_t duty) {
+    if (duty < BL_MIN_DUTY) duty = BL_MIN_DUTY;
+    g_smoothedDuty = static_cast<float>(duty);
+    ledcWrite(BL_PWM_CHANNEL, duty);
+}
+
+void syncNtpTime() {
+    if (WiFi.status() != WL_CONNECTED) return;
+    if (!g_settings.quietEnabled && !g_settings.sdLogEnabled) return;
+    long offsetSec = static_cast<long>(g_settings.tzOffsetHours) * 3600L;
+    configTime(offsetSec, 0, "pool.ntp.org", "time.nist.gov");
+}
+
+bool isQuietHoursNow() {
+    if (!g_settings.quietEnabled) return false;
+    struct tm timeinfo;
+    if (!getLocalTime(&timeinfo, 0)) return false;
+    uint8_t hr = static_cast<uint8_t>(timeinfo.tm_hour);
+    uint8_t s  = g_settings.quietStartHr;
+    uint8_t e  = g_settings.quietEndHr;
+    if (s == e) return false;
+    return (s < e) ? (hr >= s && hr < e) : (hr >= s || hr < e);
+}
+
+void updateBacklight(bool quietActive, uint32_t nowMs) {
+    if (quietActive && g_settings.quietAutoDim) {
+        if (static_cast<uint8_t>(g_smoothedDuty + 0.5f) != BL_MIN_DUTY) {
+            applyBacklightImmediate(BL_MIN_DUTY);
+        }
+        return;
+    }
+    if (!g_settings.autoBrightness || (nowMs - g_lastLdrMs) < LDR_SAMPLE_MS) return;
+    g_lastLdrMs = nowMs;
+
+    int raw = analogRead(CYD_LDR_PIN);
+    float target = static_cast<float>(map(constrain(raw, 0, 4095), 0, 4095, BL_MIN_DUTY, BL_MAX_DUTY));
+    g_smoothedDuty = g_smoothedDuty * 0.85f + target * 0.15f;
+    ledcWrite(BL_PWM_CHANNEL, static_cast<uint8_t>(g_smoothedDuty + 0.5f));
+}
+
+void updateAlertLed(const RadarSnapshot& snap, bool quietActive, uint32_t nowMs) {
+    if (!g_settings.ledAlerts || (quietActive && g_settings.quietAutoDim)) {
+        setRgbLed(false, false, false);
+        return;
+    }
+    if (snap.anyEmergency) {
+        bool flash = ((nowMs / 250UL) % 2UL) == 0UL;
+        setRgbLed(flash, false, false);
+        return;
+    }
+    bool proxActive = (g_settings.proxAlertNm > 0 &&
+                       snap.closestAirborneIdx >= 0 &&
+                       snap.closestAirborneIdx < static_cast<int16_t>(snap.count) &&
+                       snap.aircraft[snap.closestAirborneIdx].distanceNm <= static_cast<float>(g_settings.proxAlertNm));
+    if (proxActive) {
+        bool pulse = ((nowMs / 700UL) % 2UL) == 0UL;
+        setRgbLed(pulse, pulse, false);
+        return;
+    }
+    setRgbLed(false, false, false);
+}
+
+void maintainWifi(uint32_t nowMs) {
+    if (g_settings.demoMode || !g_settings.configured) return;
+    if (WiFi.status() == WL_CONNECTED) return;
+    if ((nowMs - g_lastReconnectMs) >= WIFI_RECONNECT_MS) {
+        g_lastReconnectMs = nowMs;
+        Serial.println("[wifi] Connection lost -> attempting reconnect...");
+        WiFi.reconnect();
+    }
+}
 
 void initBoardPins() {
-    // Turn off bright active-LOW RGB LED by default
     pinMode(CYD_LED_R, OUTPUT);
     pinMode(CYD_LED_G, OUTPUT);
     pinMode(CYD_LED_B, OUTPUT);
-    digitalWrite(CYD_LED_R, HIGH);
-    digitalWrite(CYD_LED_G, HIGH);
-    digitalWrite(CYD_LED_B, HIGH);
+    setRgbLed(false, false, false);
 
-    // Enable TFT backlight
-    pinMode(CYD_TFT_BL, OUTPUT);
-    digitalWrite(CYD_TFT_BL, HIGH);
+    pinMode(CYD_LDR_PIN, INPUT);
+    ledcSetup(BL_PWM_CHANNEL, BL_PWM_FREQ, BL_PWM_RES);
+    ledcAttachPin(CYD_TFT_BL, BL_PWM_CHANNEL);
+    applyBacklightImmediate(BL_DEFAULT_DUTY);
 
-    // Boot button (active LOW) can force config portal during startup
+    AudioAlerts::begin();
     pinMode(CYD_BOOT_BTN, INPUT_PULLUP);
 }
 
-void reopenConfigPortal() {
-    Serial.println("[main] Opening on-demand configuration portal...");
-    AdsbClient::setPaused(true);
-    delay(150);
-    ConfigPortal::openOnDemand(g_settings, g_tft);
+void applyTouchAndDisplay() {
     g_ui.applyDisplaySettings(g_settings);
+    applyBacklightImmediate(g_settings.brightness);
     TouchManager::setRotation(g_settings.rotation);
-    g_ui.drawStaticFrame(g_settings);
-    AdsbClient::updateSettings(g_settings, false);
+    TouchManager::setCalibration(g_settings.tsMinX, g_settings.tsMaxX, g_settings.tsMinY, g_settings.tsMaxY);
+    TouchManager::setInversion(g_settings.invertTouchX, g_settings.invertTouchY);
+    SdLogger::begin(g_settings.sdLogEnabled);
+    syncNtpTime();
+}
+
+void maybeRunTouchCalibration() {
+    if (!g_settings.runTouchCalNext) return;
+    g_settings.runTouchCalNext = false;
+    if (TouchManager::runCalibrationWizard(g_tft, g_settings)) {
+        SettingsStore::save(g_settings);
+        if (g_settings.audioEnabled && !g_tempMuted) AudioAlerts::playConfirmBeep();
+    }
+}
+
+void pauseBackgroundTasks() {
+    AudioAlerts::stop();
+    LanWeb::stop();
+    AdsbClient::setPaused(true);
+    uint32_t waitStart = millis();
+    while (AdsbClient::isBusy() && (millis() - waitStart) < 4000UL) {
+        delay(25);
+    }
+}
+
+void resumeBackgroundTasks() {
+    AdsbClient::updateSettings(g_settings, true);
     AdsbClient::setPaused(false);
+    if (WiFi.status() == WL_CONNECTED) {
+        LanWeb::start();
+    }
+}
+
+void reopenConfigPortal() {
+    Serial.println("[main] Opening configuration portal (pausing ADS-B & LAN server)...");
+    pauseBackgroundTasks();
+    ConfigPortal::openOnDemand(g_settings, g_tft);
+    applyTouchAndDisplay();
+    maybeRunTouchCalibration();
+    g_ui.drawStaticFrame(g_settings, g_tempMuted);
+    resumeBackgroundTasks();
+}
+
+void runOtaFromGitHub() {
+    pauseBackgroundTasks();
+    OtaUpdater::checkAndInstallFromGitHub(g_tft);
+    g_ui.drawStaticFrame(g_settings, g_tempMuted);
+    resumeBackgroundTasks();
 }
 
 } // namespace
@@ -56,70 +222,191 @@ void setup() {
 
     initBoardPins();
     SettingsStore::load(g_settings);
+    applyBacklightImmediate(g_settings.brightness);
 
-    // Initialize display and allocate 220x220 8-bit sprite BEFORE Wi-Fi/TLS allocates heap.
+    // Allocate 220x220 8-bit sprite BEFORE Wi-Fi/TLS fragments heap.
     g_tft.init();
     g_ui.begin(g_settings);
     g_ui.drawSplash("Initializing touch & Wi-Fi...");
 
-    TouchManager::begin(g_settings.rotation);
+    TouchManager::begin(g_settings);
 
-    // Holding BOOT (GPIO 0) at startup opens the configuration portal directly.
     if (digitalRead(CYD_BOOT_BTN) == LOW) {
         delay(500);
         if (digitalRead(CYD_BOOT_BTN) == LOW) {
             Serial.println("[main] BOOT button held -> launching setup portal");
             ConfigPortal::openOnDemand(g_settings, g_tft);
-            g_ui.applyDisplaySettings(g_settings);
-            TouchManager::setRotation(g_settings.rotation);
+            applyTouchAndDisplay();
+            maybeRunTouchCalibration();
         }
+    } else if (g_settings.demoMode) {
+        g_ui.drawSplash("Starting Demo Mode...");
+        SdLogger::begin(g_settings.sdLogEnabled);
+        delay(350);
     } else {
         g_ui.drawSplash("Connecting to Wi-Fi...");
         ConfigPortal::autoConnect(g_settings, g_tft);
-        g_ui.applyDisplaySettings(g_settings);
-        TouchManager::setRotation(g_settings.rotation);
+        applyTouchAndDisplay();
+        maybeRunTouchCalibration();
     }
 
-    // Draw radar chrome and start Core 0 ADS-B fetch task
-    g_ui.drawStaticFrame(g_settings);
+    g_ui.drawStaticFrame(g_settings, g_tempMuted);
     AdsbClient::start(g_settings);
+
+    if (WiFi.status() == WL_CONNECTED) {
+        LanWeb::start();
+        String ipMsg = String("WEB: ") + WiFi.localIP().toString();
+        g_ui.showToast(ipMsg.c_str(), millis(), 2800UL);
+    }
 }
 
 void loop() {
     uint32_t nowMs = millis();
 
-    // Grab latest thread-safe aircraft snapshot from Core 0
+    maintainWifi(nowMs);
     AdsbClient::getSnapshot(g_snapshot);
 
-    // Process touchscreen taps
+    // Log qualifying flyovers to microSD (no-op if disabled or no card inserted)
+    SdLogger::logSnapshot(g_snapshot, g_settings, nowMs);
+
+    bool quietActive = isQuietHoursNow();
+    if (quietActive != g_lastQuietActive) {
+        g_lastQuietActive = quietActive;
+        if (quietActive && g_settings.quietNightTheme) {
+            g_ui.setActiveTheme(THEME_NIGHT);
+        } else {
+            g_ui.setActiveTheme(g_settings.theme);
+            applyBacklightImmediate(g_settings.brightness);
+        }
+    }
+
+    // Handle non-blocking audio alerts
+    bool audioMutedNow = g_tempMuted || (quietActive && g_settings.quietMuteAudio);
+    AudioAlerts::update(nowMs);
+    AudioAlerts::evaluate(g_snapshot, g_settings, audioMutedNow, nowMs);
+
+    // Serve LAN web dashboard (http://<cyd-ip>/ and http://cyd-flightradar.local/)
+    LanAction lanAct = LAN_ACTION_NONE;
+    LanWeb::handle(g_settings, g_snapshot, g_currentFps, quietActive, g_tempMuted, lanAct);
+    switch (lanAct) {
+        case LAN_ACTION_SETTINGS_CHANGED:
+            applyTouchAndDisplay();
+            g_ui.drawStaticFrame(g_settings, g_tempMuted);
+            AdsbClient::updateSettings(g_settings, true);
+            break;
+        case LAN_ACTION_CALIBRATE:
+            g_settings.runTouchCalNext = true;
+            maybeRunTouchCalibration();
+            g_ui.drawStaticFrame(g_settings, g_tempMuted);
+            break;
+        case LAN_ACTION_TOGGLE_MUTE:
+            g_tempMuted = !g_tempMuted;
+            if (g_tempMuted) AudioAlerts::stop();
+            g_ui.showToast(g_tempMuted ? "AUDIO MUTED" : "AUDIO ON", nowMs);
+            break;
+        case LAN_ACTION_REFRESH:
+            AdsbClient::triggerRefresh();
+            g_ui.showToast("REFRESHING...", nowMs);
+            break;
+        case LAN_ACTION_OPEN_PORTAL:
+            reopenConfigPortal();
+            break;
+        case LAN_ACTION_CHECK_OTA:
+            runOtaFromGitHub();
+            break;
+        case LAN_ACTION_REBOOT:
+            delay(250);
+            ESP.restart();
+            break;
+        case LAN_ACTION_NONE:
+        default:
+            break;
+    }
+
+    // Handle resistive touch events
     int16_t tx = 0, ty = 0;
-    if (TouchManager::pollTap(tx, ty)) {
-        UiAction action = g_ui.handleTap(tx, ty, g_snapshot, g_settings);
+    TouchEvent ev = TouchManager::pollEvent(tx, ty);
+    if (ev != TOUCH_NONE) {
+        const LangStrings& L = i18n(g_settings.language);
+        bool isLong = (ev == TOUCH_LONG_PRESS);
+        UiAction action = g_ui.handleTouch(isLong, tx, ty, g_snapshot, g_settings, nowMs);
+
         switch (action) {
             case UI_ACTION_CYCLE_RADIUS: {
-                uint16_t newRadius = SettingsStore::nextRadiusNm(g_settings.radiusNm);
-                g_settings.radiusNm = newRadius;
+                g_settings.radiusNm = SettingsStore::nextRadiusNm(g_settings.radiusNm);
                 SettingsStore::save(g_settings);
                 AdsbClient::updateSettings(g_settings, true);
-                Serial.printf("[main] Radius cycled -> %u nm\n", newRadius);
+                char msg[28];
+                float rDisp = (g_settings.units == UNIT_KM) ? (g_settings.radiusNm * NM_TO_KM) : g_settings.radiusNm;
+                snprintf(msg, sizeof(msg), "%.0f %s", rDisp, g_settings.units == UNIT_KM ? "KM" : "NM");
+                g_ui.showToast(msg, nowMs);
                 break;
             }
+            case UI_ACTION_CYCLE_FILTER:
+                g_settings.altFilter = static_cast<uint8_t>((g_settings.altFilter + 1) % FILTER_COUNT);
+                SettingsStore::save(g_settings);
+                g_ui.showToast(filterLabel(g_settings.altFilter, L), nowMs);
+                break;
+            case UI_ACTION_TOGGLE_UNITS:
+                g_settings.units = (g_settings.units == UNIT_KM) ? UNIT_NM : UNIT_KM;
+                SettingsStore::save(g_settings);
+                AdsbClient::updateSettings(g_settings, false);
+                g_ui.showToast(g_settings.units == UNIT_KM ? "KM / KM/H" : "NM / KT", nowMs);
+                break;
+            case UI_ACTION_CYCLE_THEME:
+                g_settings.theme = static_cast<uint8_t>((g_settings.theme + 1) % THEME_COUNT);
+                SettingsStore::save(g_settings);
+                g_ui.setActiveTheme(g_settings.theme);
+                g_ui.showToast(themeLabel(g_settings.theme, L), nowMs);
+                break;
+            case UI_ACTION_TOGGLE_MUTE:
+                g_tempMuted = !g_tempMuted;
+                if (g_tempMuted) AudioAlerts::stop();
+                g_ui.showToast(g_tempMuted ? "AUDIO MUTED" : "AUDIO ON", nowMs);
+                break;
+            case UI_ACTION_TARGET_SELECTED:
+                if (g_settings.routeLookup && !g_settings.demoMode) {
+                    AdsbClient::requestTargetInfo(g_ui.lockedCallsign(), g_ui.lockedHex());
+                }
+                break;
+            case UI_ACTION_TARGET_CLEARED:
+                AdsbClient::requestTargetInfo(nullptr, nullptr);
+                break;
             case UI_ACTION_OPEN_CONFIG:
                 reopenConfigPortal();
                 break;
-            case UI_ACTION_TARGET_SELECTED:
-            case UI_ACTION_TARGET_CLEARED:
             case UI_ACTION_NONE:
             default:
                 break;
         }
     }
 
-    // Render flicker-free 220x220 radar sweep + sidebar at ~25 FPS on Core 1
-    if (nowMs - g_lastRenderMs >= FRAME_INTERVAL_MS) {
+    updateBacklight(quietActive, nowMs);
+    updateAlertLed(g_snapshot, quietActive, nowMs);
+
+    uint32_t intervalMs = frameIntervalMs();
+    if ((nowMs - g_lastRenderMs) >= intervalMs) {
         g_lastRenderMs = nowMs;
-        g_ui.render(g_snapshot, g_settings, nowMs);
+        g_ui.render(g_snapshot, g_settings, quietActive, g_tempMuted, SdLogger::isMounted(), nowMs);
+        ++g_framesInWindow;
     }
 
-    delay(1);
+    if ((nowMs - g_lastDiagMs) >= DIAG_INTERVAL_MS) {
+        g_currentFps = static_cast<float>(g_framesInWindow) / (static_cast<float>(nowMs - g_lastDiagMs) * 0.001f);
+        g_framesInWindow = 0;
+        g_lastDiagMs = nowMs;
+        Serial.printf("[diag] fps=%.1f freeHeap=%uB minHeap=%uB ac=%u sd=%d\n",
+                      g_currentFps, ESP.getFreeHeap(), ESP.getMinFreeHeap(),
+                      g_snapshot.count, SdLogger::isMounted() ? 1 : 0);
+    }
+
+    // Smart idle sleep: saves CPU heat & power while keeping touch snappy
+    uint32_t elapsed = millis() - g_lastRenderMs;
+    if (elapsed + 2 < intervalMs) {
+        uint32_t sleepMs = intervalMs - elapsed - 2;
+        if (sleepMs > 10) sleepMs = 10;
+        delay(sleepMs);
+    } else {
+        delay(1);
+    }
 }
