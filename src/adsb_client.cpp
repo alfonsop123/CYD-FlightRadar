@@ -24,7 +24,9 @@ constexpr size_t ROUTE_CACHE_SIZE  = 8;
 class BufferedStream : public Stream {
 public:
     explicit BufferedStream(Stream& src, uint32_t timeoutMs = 5000UL)
-        : _src(src), _timeoutMs(timeoutMs) {}
+        : _src(src), _timeoutMs(timeoutMs) {
+        _src.setTimeout(0);  // Prevent Arduino default 1000ms stall per short TLS chunk
+    }
 
     void setConnectedCheck(WiFiClient* client) { _client = client; }
 
@@ -323,6 +325,7 @@ void generateDemoSnapshot(const AppSettings& settings, uint32_t expectedEpoch) {
     struct DemoSpec {
         const char* hex;
         const char* callsign;
+        const char* reg;
         const char* type;
         const char* squawk;
         float       startBrg;
@@ -338,17 +341,17 @@ void generateDemoSnapshot(const AppSettings& settings, uint32_t expectedEpoch) {
     };
 
     static const DemoSpec SPECS[] = {
-        {"DM0001", "DEMO101", "B738", "2412",  35.0f, 0.16f, 215.0f, 260.0f,  4200,  -750, CAT_JET,   0, false, false},
-        {"DM0002", "DEMO204", "A359", "3105", 120.0f, 0.48f, 290.0f, 485.0f, 36000,     0, CAT_HEAVY, 0, false, false},
-        {"DM0003", "HELI07",  "EC35", "1200", 250.0f, 0.24f,  60.0f, 118.0f,  1800,   200, CAT_ROTOR, 0, false, false},
-        {"DM0004", "RCH44",   "C17",  "4521", 310.0f, 0.62f, 130.0f, 420.0f, 29500,  -300, CAT_HEAVY, DBFLAG_MILITARY, false, false},
-        {"DM0005", "N172DM",  "C172", "1200", 195.0f, 0.34f,  10.0f, 105.0f,  3500,   450, CAT_LIGHT, 0, false, false},
-        {"DM0006", "DEMO88",  "A320", "5102",  75.0f, 0.72f, 240.0f, 410.0f, 22400,  1400, CAT_JET,   0, false, false},
-        {"DM0007", "DEMO55",  "B789", "2034", 215.0f, 0.80f,  45.0f, 498.0f, 39000,     0, CAT_HEAVY, 0, false, false},
-        {"DM0008", "TWR01",   "B737", "1000",   5.0f, 0.08f,  90.0f,  12.0f,     0,     0, CAT_JET,   0, true,  false},
-        {"DM0009", "DEMO312", "E190", "6320", 345.0f, 0.56f, 185.0f, 345.0f, 14800, -1100, CAT_JET,   0, false, false},
-        {"DM0010", "VIPER2",  "T38",  "0412", 155.0f, 0.42f, 330.0f, 460.0f, 19200,  2200, CAT_LIGHT, DBFLAG_MILITARY, false, false},
-        {"DM0011", "DEMO77",  "A20N", "7700", 285.0f, 0.66f, 105.0f, 310.0f,  9500, -1500, CAT_JET,   0, false, true},
+        {"DM0001", "DEMO101", "N101DM", "B738", "2412",  35.0f, 0.16f, 215.0f, 260.0f,  4200,  -750, CAT_JET,   0, false, false},
+        {"DM0002", "DEMO204", "N204AF", "A359", "3105", 120.0f, 0.48f, 290.0f, 485.0f, 36000,     0, CAT_HEAVY, 0, false, false},
+        {"DM0003", "HELI07",  "N07HEL", "EC35", "1200", 250.0f, 0.24f,  60.0f, 118.0f,  1800,   200, CAT_ROTOR, 0, false, false},
+        {"DM0004", "RCH44",   "08-8194","C17",  "4521", 310.0f, 0.62f, 130.0f, 420.0f, 29500,  -300, CAT_HEAVY, DBFLAG_MILITARY, false, false},
+        {"DM0005", "N172DM",  "N172DM", "C172", "1200", 195.0f, 0.34f,  10.0f, 105.0f,  3500,   450, CAT_LIGHT, 0, false, false},
+        {"DM0006", "DEMO88",  "N880DM", "A320", "5102",  75.0f, 0.72f, 240.0f, 410.0f, 22400,  1400, CAT_JET,   0, false, false},
+        {"DM0007", "DEMO55",  "N559DM", "B789", "2034", 215.0f, 0.80f,  45.0f, 498.0f, 39000,     0, CAT_HEAVY, 0, false, false},
+        {"DM0008", "TWR01",   "OPS-01", "B737", "1000",   5.0f, 0.08f,  90.0f,  12.0f,     0,     0, CAT_JET,   0, true,  false},
+        {"DM0009", "DEMO312", "N312DM", "E190", "6320", 345.0f, 0.56f, 185.0f, 345.0f, 14800, -1100, CAT_JET,   0, false, false},
+        {"DM0010", "VIPER2",  "70-1567","T38",  "0412", 155.0f, 0.42f, 330.0f, 460.0f, 19200,  2200, CAT_LIGHT, DBFLAG_MILITARY, false, false},
+        {"DM0011", "DEMO77",  "N770DM", "A20N", "7700", 285.0f, 0.66f, 105.0f, 310.0f,  9500, -1500, CAT_JET,   0, false, true},
     };
     constexpr size_t SPEC_COUNT = sizeof(SPECS) / sizeof(SPECS[0]);
 
@@ -385,6 +388,7 @@ void generateDemoSnapshot(const AppSettings& settings, uint32_t expectedEpoch) {
         memset(&ac, 0, sizeof(ac));
         strlcpy(ac.hex, d.hex, sizeof(ac.hex));
         strlcpy(ac.callsign, d.callsign, sizeof(ac.callsign));
+        strlcpy(ac.reg, d.reg, sizeof(ac.reg));
         strlcpy(ac.type, d.type, sizeof(ac.type));
         strlcpy(ac.squawk, d.squawk, sizeof(ac.squawk));
         ac.distanceNm  = dist;

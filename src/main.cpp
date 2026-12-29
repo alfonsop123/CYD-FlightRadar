@@ -173,11 +173,27 @@ void updateAlertLed(const RadarSnapshot& snap, bool quietActive, uint32_t nowMs)
     setRgbLed(false, false, false);
 }
 
+uint8_t  g_wifiRetryIdx    = 0;
+
 void maintainWifi(uint32_t nowMs) {
     if (g_settings.demoMode || !g_settings.configured) return;
-    if (WiFi.status() == WL_CONNECTED) return;
+    if (WiFi.status() == WL_CONNECTED) {
+        g_wifiRetryIdx = 0;
+        return;
+    }
     if ((nowMs - g_lastReconnectMs) >= WIFI_RECONNECT_MS) {
         g_lastReconnectMs = nowMs;
+        SavedWifi list[MAX_SAVED_WIFI];
+        SettingsStore::loadSavedWifi(list);
+        for (int tries = 0; tries < MAX_SAVED_WIFI; ++tries) {
+            uint8_t idx = static_cast<uint8_t>((g_wifiRetryIdx + tries) % MAX_SAVED_WIFI);
+            if (list[idx].ssid[0] != '\0') {
+                g_wifiRetryIdx = static_cast<uint8_t>((idx + 1) % MAX_SAVED_WIFI);
+                Serial.printf("[wifi] Reconnecting to saved network: %s\n", list[idx].ssid);
+                WiFi.begin(list[idx].ssid, list[idx].pass);
+                return;
+            }
+        }
         Serial.println("[wifi] Connection lost -> attempting reconnect...");
         WiFi.reconnect();
     }
@@ -410,6 +426,9 @@ void loop() {
         case LAN_ACTION_SETTINGS_CHANGED:
             wakeScreen(nowMs);
             applyTouchAndDisplay();
+            if (quietActive && g_settings.quietNightTheme) {
+                g_ui.setActiveTheme(THEME_NIGHT);
+            }
             if (g_inSettingsMenu) {
                 SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
             } else {

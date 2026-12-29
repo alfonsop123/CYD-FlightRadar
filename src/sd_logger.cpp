@@ -200,14 +200,21 @@ bool readLogToString(const char* filename, String& outContent, size_t maxBytes) 
     if (!f) return false;
 
     size_t sz = f.size();
+    bool truncated = false;
     if (sz > maxBytes) {
-        // Return tail of large daily files so ESP32 heap stays safe
+        // Return tail of large daily files while preserving CSV header & whole lines
         f.seek(sz - maxBytes);
-        sz = maxBytes;
+        while (f.available() && f.read() != '\n') {}
+        sz = f.available();
+        truncated = true;
     }
 
+    static const char* CSV_HEADER = "time,reason,callsign,hex,reg,type,alt_ft,spd_kt,hdg,dist_nm,squawk,lat,lon\n";
     outContent = "";
-    outContent.reserve(sz + 4);
+    outContent.reserve(sz + (truncated ? strlen(CSV_HEADER) : 0) + 4);
+    if (truncated) {
+        outContent += CSV_HEADER;
+    }
     uint8_t buf[256];
     size_t total = 0;
     while (total < sz && f.available()) {

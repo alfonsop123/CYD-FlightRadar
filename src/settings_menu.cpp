@@ -124,8 +124,10 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
     snprintf(perf, sizeof(perf), "%uMHz %uFPS %uKB",
              settings.cpuMhz, settings.fpsCap,
              static_cast<unsigned>(ESP.getFreeHeap() / 1024U));
-    tft.setTextColor(pal.gridLabel, hdrBg);
-    tft.drawString(perf, SCREEN_W - 8, 9, 1);
+    tft.fillRoundRect(SCREEN_W - 122, 4, 116, 17, 4, tileBg);
+    tft.drawRoundRect(SCREEN_W - 122, 4, 116, 17, 4, pal.gridOuter);
+    tft.setTextColor(pal.sweepLead, tileBg);
+    tft.drawString(perf, SCREEN_W - 10, 9, 1);
 
     tft.setTextDatum(TL_DATUM);
     char netLine[64];
@@ -169,6 +171,15 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
 }
 
 MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMuted, TFT_eSPI& tft) {
+    // Tappable top-right perf pill cycles FPS cap (15 -> 24 -> 30 -> 45) right on device!
+    if (sy >= 0 && sy < 26 && sx >= SCREEN_W - 128) {
+        if (settings.fpsCap <= 15)      settings.fpsCap = 24;
+        else if (settings.fpsCap <= 24) settings.fpsCap = 30;
+        else if (settings.fpsCap <= 30) settings.fpsCap = 45;
+        else                            settings.fpsCap = 15;
+        draw(tft, settings, tempMuted);
+        return MENU_CHANGED_DISPLAY;
+    }
     if (sy < TOP_Y) return MENU_NONE;
 
     int hitCol = -1, hitRow = -1;

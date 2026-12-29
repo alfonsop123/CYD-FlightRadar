@@ -11,11 +11,26 @@
 #include <cstdio>
 #include <cstring>
 
+#include "adsb_client.h"
 #include "ota_updater.h"
 #include "sd_logger.h"
 #include "settings.h"
 
 namespace {
+
+// Prevents dual concurrent mbedTLS sessions or flash contention between Core 0 and Core 1
+struct PauseAdsbGuard {
+    PauseAdsbGuard() {
+        AdsbClient::setPaused(true);
+        uint32_t start = millis();
+        while (AdsbClient::isBusy() && (millis() - start) < 3500UL) {
+            delay(15);
+        }
+    }
+    ~PauseAdsbGuard() {
+        AdsbClient::setPaused(false);
+    }
+};
 
 WebServer s_server(80);
 bool      s_running       = false;
@@ -99,6 +114,16 @@ table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;
 .chip{background:#132a1b;border:1px solid var(--bd);color:var(--tx);padding:3px 8px;border-radius:99px;font-size:.76rem;cursor:pointer}
 .detailBox{background:#08140c;border:1px solid #183d25;border-radius:10px;padding:10px;font-size:.85rem}
 .kv{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-top:6px}.kv b{color:#fff}
+.kpiRow{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:6px;margin-bottom:10px}
+.kpi{background:#08140c;border:1px solid var(--bd);border-radius:8px;padding:6px 8px;text-align:center}
+.kpi b{display:block;font-size:1.05rem;color:var(--ac)}.kpi span{font-size:.7rem;color:var(--mu)}
+.filterRow{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:8px 0 6px}
+.filterRow input{flex:1;min-width:130px;padding:5px 8px;font-size:.8rem}
+.fchip{background:#0e1f14;color:var(--mu);border:1px solid var(--bd);padding:4px 8px;border-radius:99px;font-size:.75rem;cursor:pointer}
+.fchip.on{background:#166534;color:#fff;border-color:var(--ac)}
+th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
+.detailBox a{color:var(--ac);text-decoration:none;font-weight:600;margin-right:10px;font-size:.78rem}
+.detailBox a:hover{text-decoration:underline}
 .wifiRow{display:flex;justify-content:space-between;align-items:center;padding:6px 8px;border-bottom:1px solid #163320;gap:6px}
 </style>
 </head>
@@ -106,7 +131,10 @@ table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;
 <main>
   <div class="top">
     <h1>CYD-FlightRadar <span id="ver" class="pill">v--</span></h1>
-    <button class="sec" onclick="act('refresh')">Refresh</button>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="sec" id="webAudioBtn" onclick="toggleWebAudio()">Browser Alert: Off</button>
+      <button class="sec" onclick="act('refresh')">Refresh</button>
+    </div>
   </div>
   <div class="status" id="stat">Connecting...</div>
 
@@ -121,6 +149,13 @@ table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;
   <section id="pane-quick" class="pane active">
     <div class="card">
       <h2>Live Radar View (<span id="acCnt">0</span> aircraft)</h2>
+      <div class="kpiRow">
+        <div class="kpi"><b id="kTot">0</b><span>TOTAL</span></div>
+        <div class="kpi"><b id="kAir">0</b><span>AIRBORNE</span></div>
+        <div class="kpi"><b id="kMil">0</b><span>MILITARY</span></div>
+        <div class="kpi"><b id="kWtc">0</b><span>WATCHED</span></div>
+        <div class="kpi"><b id="kCls">--</b><span>CLOSEST</span></div>
+      </div>
       <div class="radarWrap">
         <canvas id="radarCanvas" width="320" height="320"></canvas>
         <div>
@@ -128,8 +163,24 @@ table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;
             <b style="color:var(--ac)">Click any aircraft on the radar</b>
             <p class="hint" style="margin:6px 0 0">Inspect callsign, tail registration, ICAO hex, category, squawk, altitude, speed, heading, vertical speed, distance, bearing &amp; exact position.</p>
           </div>
-          <div style="overflow-x:auto;max-height:190px;margin-top:10px">
-            <table><thead><tr><th>Flight</th><th>Type</th><th>Dist</th><th>Alt</th><th>Spd</th><th>Tags</th></tr></thead>
+          <div class="filterRow">
+            <span class="fchip on" data-f="all" onclick="setFlt('all',this)">All</span>
+            <span class="fchip" data-f="air" onclick="setFlt('air',this)">Air</span>
+            <span class="fchip" data-f="mil" onclick="setFlt('mil',this)">Mil</span>
+            <span class="fchip" data-f="watch" onclick="setFlt('watch',this)">Watch</span>
+            <span class="fchip" data-f="emg" onclick="setFlt('emg',this)">EMG</span>
+            <input id="acSearch" type="text" placeholder="Filter cs/type/reg..." oninput="renderAcTable()">
+            <button type="button" class="sec" style="padding:4px 8px;font-size:.75rem" onclick="exportCsv()">CSV</button>
+          </div>
+          <div style="overflow-x:auto;max-height:190px">
+            <table><thead><tr>
+              <th class="sort" onclick="setSort('cs')">Flight</th>
+              <th>Type</th>
+              <th class="sort" onclick="setSort('d')">Dist</th>
+              <th class="sort" onclick="setSort('alt')">Alt</th>
+              <th class="sort" onclick="setSort('spd')">Spd</th>
+              <th>Tags</th>
+            </tr></thead>
             <tbody id="acBody"><tr><td colspan="6" style="color:var(--mu)">Waiting...</td></tr></tbody></table>
           </div>
         </div>
@@ -188,6 +239,7 @@ table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;
         <label class="chk"><input id="dSpd" type="checkbox">Ground Speed</label>
         <label class="chk"><input id="dHdg" type="checkbox">Heading &amp; Vertical Speed</label>
         <label class="chk"><input id="dSqk" type="checkbox">Squawk Code</label>
+        <label class="chk"><input id="dReg" type="checkbox">Tail Reg / ICAO Hex</label>
       </div>
       <label>Brightness: <b id="brVal">220</b>/255</label><input id="brightness" type="range" min="20" max="255" oninput="brVal.textContent=this.value">
       <div class="grid2">
@@ -322,11 +374,23 @@ const $=id=>document.getElementById(id);
 const numF=['homeLat','homeLon','radiusNm','pollIntervalSec','proxAlertNm','sourceMode','language','theme','units','rotation','fpsCap','cpuMhz','labelFormat','brightness','altFilter','minAltFt','maxAltFt','tzOffsetHours','quietStartHr','quietEndHr','sleepTimeoutMin'];
 const txtF=['customUrl','airportsStr','watchlist'];
 const chkF=['invertColors','autoBrightness','showTrails','smoothMotion','headingUp','routeLookup','demoMode','ledAlerts','audioEnabled','quietEnabled','quietMuteAudio','quietAutoDim','quietNightTheme','sleepOnlyQuiet','sdLogEnabled','invertTouchX','invertTouchY'];
-let lastStatus={aircraft:[],radiusNm:25,theme:0,units:0,labelFormat:0},selHex='',sweep=0;
+let lastStatus={aircraft:[],radiusNm:25,theme:0,units:0,labelFormat:0},selHex='',sweep=0,tblFlt='all',sortKey='d',sortAsc=true,webAudioOn=false,seenAlertHex=new Set();
 const themePal={0:['#093818','#1b8a3e','#39ff74'],1:['#3a2204','#a15c07','#ffb347'],2:['#082f49','#0284c7','#38bdf8'],3:['#1e293b','#475569','#94a3b8'],4:['#300707','#801515','#ef4444']};
+const uiCss={0:['#061009','#0c1b11','#1d4b2c','#39ff74'],1:['#120b02','#1e1305','#6b4108','#ffb347'],2:['#030d14','#081926','#0c4a6e','#38bdf8'],3:['#0b0f14','#121821','#334155','#94a3b8'],4:['#0f0202','#1b0505','#5c1111','#f87171']};
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function applyUiTheme(t){const c=uiCss[t]||uiCss[0],r=document.documentElement.style;r.setProperty('--bg',c[0]);r.setProperty('--card',c[1]);r.setProperty('--bd',c[2]);r.setProperty('--ac',c[3]);}
 function toast(t,ok=true){const m=$('msg');m.textContent=t;m.style.background=ok?'#166534':'#991b1b';m.style.display='block';setTimeout(()=>m.style.display='none',2500);}
 function showTab(n,b){document.querySelectorAll('.pane').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));$('pane-'+n).classList.add('active');b.classList.add('active');if(n==='system')loadWifi();}
-function pickTheme(t){$('theme').value=t;document.querySelectorAll('.sw').forEach(b=>b.classList.toggle('sel',Number(b.dataset.t)===Number(t)));}
+function pickTheme(t){$('theme').value=t;applyUiTheme(Number(t));document.querySelectorAll('.sw').forEach(b=>b.classList.toggle('sel',Number(b.dataset.t)===Number(t)));}
+function setFlt(f,el){tblFlt=f;document.querySelectorAll('.fchip').forEach(c=>c.classList.remove('on'));el.classList.add('on');renderAcTable();}
+function setSort(k){if(sortKey===k)sortAsc=!sortAsc;else{sortKey=k;sortAsc=(k==='cs'||k==='d');}renderAcTable();}
+function toggleWebAudio(){webAudioOn=!webAudioOn;$('webAudioBtn').textContent='Browser Alert: '+(webAudioOn?'ON':'Off');if(webAudioOn)pingBrowser(880,1046);}
+function pingBrowser(f1,f2){try{const ac=new(window.AudioContext||window.webkitAudioContext)();[f1,f2].forEach((f,i)=>{const o=ac.createOscillator(),g=ac.createGain();o.type='sine';o.frequency.value=f;g.gain.value=0.06;o.connect(g);g.connect(ac.destination);o.start(ac.currentTime+i*0.11);o.stop(ac.currentTime+i*0.11+0.1);});}catch(e){}}
+function exportCsv(){
+  const hdr='callsign,hex,reg,type,squawk,alt_ft,spd_kt,hdg,vs_fpm,dist_nm,brg,lat,lon,tags\n';
+  const rows=(lastStatus.aircraft||[]).map(a=>[a.cs,a.hex,a.reg,a.t,a.sqk,a.gnd?0:a.alt,Math.round(a.spd),Math.round(a.hdg),a.vs,a.d.toFixed(1),Math.round(a.brg),a.lat.toFixed(4),a.lon.toFixed(4),a.f].map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\n');
+  const u=URL.createObjectURL(new Blob([hdr+rows],{type:'text/csv'})),l=document.createElement('a');l.href=u;l.download='cyd-live-aircraft.csv';l.click();URL.revokeObjectURL(u);
+}
 function addWatch(tok){const c=$('watchlist').value.trim();const p=c?c.split(',').map(s=>s.trim().toUpperCase()):[];if(!p.includes(tok))p.push(tok);$('watchlist').value=p.join(',');toast('Added '+tok);}
 async function findAddr(){
   const q=$('geoQ').value.trim();if(!q)return;$('geoRes').textContent='Searching...';
@@ -347,12 +411,12 @@ async function loadCfg(){
   numF.forEach(k=>{if($(k))$(k).value=c[k]??0});txtF.forEach(k=>{if($(k))$(k).value=c[k]??''});chkF.forEach(k=>{if($(k))$(k).checked=!!c[k]});
   pickTheme(c.theme||0);$('brVal').textContent=c.brightness;$('minVal').textContent=c.minAltFt+' ft';$('maxVal').textContent=c.maxAltFt+' ft';
   const m=c.alertMask||0;aE.checked=!!(m&1);aP.checked=!!(m&2);aM.checked=!!(m&4);aG.checked=!!(m&8);aH.checked=!!(m&16);aW.checked=!!(m&32);
-  const dm=c.detailMask??127;dRoute.checked=!!(dm&1);dDist.checked=!!(dm&2);dAlt.checked=!!(dm&4);dSpd.checked=!!(dm&8);dHdg.checked=!!(dm&16);dSqk.checked=!!(dm&32);
+  const dm=c.detailMask??127;dRoute.checked=!!(dm&1);dDist.checked=!!(dm&2);dAlt.checked=!!(dm&4);dSpd.checked=!!(dm&8);dHdg.checked=!!(dm&16);dSqk.checked=!!(dm&32);dReg.checked=!!(dm&64);
 }
 async function saveCfg(){
   const o={};numF.forEach(k=>o[k]=Number($(k).value));txtF.forEach(k=>o[k]=$(k).value);chkF.forEach(k=>o[k]=$(k).checked);
   o.alertMask=(aE.checked?1:0)|(aP.checked?2:0)|(aM.checked?4:0)|(aG.checked?8:0)|(aH.checked?16:0)|(aW.checked?32:0);
-  o.detailMask=(dRoute.checked?1:0)|(dDist.checked?2:0)|(dAlt.checked?4:0)|(dSpd.checked?8:0)|(dHdg.checked?16:0)|(dSqk.checked?32:0)|64;
+  o.detailMask=(dRoute.checked?1:0)|(dDist.checked?2:0)|(dAlt.checked?4:0)|(dSpd.checked?8:0)|(dHdg.checked?16:0)|(dSqk.checked?32:0)|(dReg.checked?64:0);
   const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)});
   toast(r.ok?'Saved & applied live!':'Save failed',r.ok);
 }
@@ -361,24 +425,49 @@ async function impConfig(i){if(!i.files[0])return;const r=await fetch('/api/conf
 async function act(a){const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})});toast(r.ok?('Sent: '+a):'Failed',r.ok);}
 async function loadWifi(){
   const d=await (await fetch('/api/wifi')).json();
-  $('savedWifiList').innerHTML=d.networks.length?d.networks.map(n=>`<div class="wifiRow"><span><b>${n.ssid}</b> ${n.hasPass?'&#128274;':''}</span><span><button class="sec" onclick="connWifi('${n.ssid}')">Connect</button> <button class="del" onclick="delWifi('${n.ssid}')">Del</button></span></div>`).join(''):'<p class="hint">No saved networks yet.</p>';
+  const box=$('savedWifiList');
+  box.innerHTML=d.networks.length?d.networks.map(n=>`<div class="wifiRow"><span><b>${esc(n.ssid)}</b> ${n.hasPass?'&#128274;':''}</span><span><button class="sec" data-act="conn" data-ssid="${esc(n.ssid)}">Connect</button> <button class="del" data-act="del" data-ssid="${esc(n.ssid)}">Del</button></span></div>`).join(''):'<p class="hint">No saved networks yet.</p>';
+  box.querySelectorAll('button[data-ssid]').forEach(b=>b.onclick=()=>{if(b.dataset.act==='conn')connWifi(b.dataset.ssid);else delWifi(b.dataset.ssid);});
 }
 async function scanWifi(){
   $('wifiRes').textContent='Scanning...';const a=await (await fetch('/api/wifi/scan')).json();
-  $('wifiRes').innerHTML=a.map(n=>`<span class="chip" onclick="wifiSsid.value='${n.ssid.replace(/'/g,'')}'">${n.ssid} (${n.rssi}dBm)</span>`).join(' ');
+  const box=$('wifiRes');
+  box.innerHTML=a.map(n=>`<span class="chip" data-ssid="${esc(n.ssid)}">${esc(n.ssid)} (${n.rssi}dBm)</span>`).join(' ');
+  box.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{wifiSsid.value=c.dataset.ssid;});
 }
 async function saveWifi(conn){
   const r=await fetch('/api/wifi/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:wifiSsid.value,pass:wifiPass.value,connect:conn})});
   toast(r.ok?(conn?'Saved & connecting...':'Network saved!'):'Failed',r.ok);wifiPass.value='';loadWifi();
 }
-async function connWifi(s){await fetch('/api/wifi/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:s})});toast('Switching to '+s);}
-async function delWifi(s){await fetch('/api/wifi/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:s})});loadWifi();}
+async function connWifi(s){const r=await fetch('/api/wifi/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:s})});toast(r.ok?('Switching to '+s):'Connect failed',r.ok);}
+async function delWifi(s){const r=await fetch('/api/wifi/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:s})});toast(r.ok?'Removed':'Delete failed',r.ok);loadWifi();}
 async function loadLogs(){const a=await (await fetch('/api/logs')).json();$('logs').innerHTML=a.length?a.map(x=>`<a class="btn sec" style="margin:3px" href="/api/log?name=${encodeURIComponent(x.name)}">${x.name} (${x.size}B)</a>`).join(''):'No SD logs found.';}
 function altCol(a){if(a.gnd)return '#888';if(a.alt<5000)return '#ff9900';if(a.alt<15000)return '#ffee00';if(a.alt<28000)return '#00ff66';if(a.alt<38000)return '#00eeff';return '#ff55ff';}
 function fmtLbl(a,fmt){const ak=a.gnd?'GND':Math.round(a.alt/1000)+'k',s=Math.round(a.spd);if(fmt==1)return a.cs+' '+ak;if(fmt==2)return ak+' '+s;if(fmt==3)return a.cs+' '+s;if(fmt==4)return (a.t||a.cs)+' '+ak;if(fmt==5)return a.cs+' '+ak+' '+s;return a.cs;}
 function showSel(){
   const a=(lastStatus.aircraft||[]).find(x=>x.hex===selHex);if(!a)return;
-  $('selCard').innerHTML=`<b style="color:${a.emg?'#ff4444':'#fff'};font-size:1.05rem">${a.cs}</b> <span class="pill">${a.t||'--'}</span> <span class="pill">${a.hex}</span><div class="kv"><span>Reg: <b>${a.reg||'--'}</b></span><span>Sqk: <b>${a.sqk||'--'}</b></span><span>Alt: <b>${a.gnd?'GND':a.alt+' ft'}</b></span><span>Spd: <b>${Math.round(a.spd)} kt</b></span><span>Dist: <b>${a.d.toFixed(1)} nm</b></span><span>Brg: <b>${Math.round(a.brg)}&deg;</b></span><span>Hdg: <b>${Math.round(a.hdg)}&deg;</b></span><span>VS: <b>${a.vs} fpm</b></span><span>Lat: <b>${a.lat.toFixed(3)}</b></span><span>Lon: <b>${a.lon.toFixed(3)}</b></span></div>`;
+  const adsbx=`https://globe.adsbexchange.com/?icao=${encodeURIComponent(a.hex)}`;
+  const fr24=`https://www.flightradar24.com/${encodeURIComponent(a.cs)}`;
+  $('selCard').innerHTML=`<b style="color:${a.emg?'#ff4444':'#fff'};font-size:1.05rem">${esc(a.cs)}</b> <span class="pill">${esc(a.t||'--')}</span> <span class="pill">${esc(a.hex)}</span><div class="kv"><span>Reg: <b>${esc(a.reg||'--')}</b></span><span>Sqk: <b>${esc(a.sqk||'--')}</b></span><span>Alt: <b>${a.gnd?'GND':a.alt+' ft'}</b></span><span>Spd: <b>${Math.round(a.spd)} kt</b></span><span>Dist: <b>${a.d.toFixed(1)} nm</b></span><span>Brg: <b>${Math.round(a.brg)}&deg;</b></span><span>Hdg: <b>${Math.round(a.hdg)}&deg;</b></span><span>VS: <b>${a.vs} fpm</b></span><span>Lat: <b>${a.lat.toFixed(3)}</b></span><span>Lon: <b>${a.lon.toFixed(3)}</b></span></div><div style="margin-top:7px"><a href="${adsbx}" target="_blank" rel="noopener">ADSBexchange &nearr;</a><a href="${fr24}" target="_blank" rel="noopener">Flightradar24 &nearr;</a></div>`;
+}
+function renderAcTable(){
+  const q=($('acSearch')?.value||'').trim().toUpperCase();
+  let rows=(lastStatus.aircraft||[]).filter(a=>{
+    if(tblFlt==='air'&&a.gnd)return false;
+    if(tblFlt==='mil'&&!(a.f||'').includes('MIL'))return false;
+    if(tblFlt==='watch'&&!(a.f||'').includes('W'))return false;
+    if(tblFlt==='emg'&&!a.emg)return false;
+    if(q&&!((a.cs||'').toUpperCase().includes(q)||(a.t||'').toUpperCase().includes(q)||(a.reg||'').toUpperCase().includes(q)||(a.hex||'').toUpperCase().includes(q)))return false;
+    return true;
+  });
+  rows.sort((a,b)=>{
+    const av=a[sortKey]??'',bv=b[sortKey]??'';
+    if(typeof av==='string')return sortAsc?av.localeCompare(bv):bv.localeCompare(av);
+    return sortAsc?(av-bv):(bv-av);
+  });
+  const body=$('acBody');
+  body.innerHTML=rows.map(a=>`<tr style="cursor:pointer" data-hex="${esc(a.hex)}"><td><b>${esc(a.cs)}</b></td><td>${esc(a.t)}</td><td>${a.d.toFixed(1)}</td><td>${a.gnd?'GND':a.alt}</td><td>${Math.round(a.spd)}</td><td>${esc(a.f)}</td></tr>`).join('')||'<tr><td colspan="6" style="color:var(--mu)">No matches</td></tr>';
+  body.querySelectorAll('tr[data-hex]').forEach(tr=>tr.onclick=()=>{selHex=tr.dataset.hex;showSel();});
 }
 function drawRadar(){
   const cv=$('radarCanvas'),ctx=cv.getContext('2d'),W=cv.width,C=W/2,R=C-18,pal=themePal[lastStatus.theme||0]||themePal[0];
@@ -411,9 +500,19 @@ async function loadStatus(){
   try{
     const s=await (await fetch('/api/status')).json();lastStatus=s;
     $('ver').textContent='v'+s.version+' '+s.variant;
-    $('stat').textContent=`Wi-Fi: ${s.ip} (${s.rssi} dBm) | ${s.fps.toFixed(1)} FPS | Heap ${Math.round(s.freeHeap/1024)} KB | SD ${s.sdMounted?'OK':'--'} | ${s.muted?'MUTED':'SND'} | OTA: ${s.otaStatus}`;
+    $('stat').textContent=`Wi-Fi: ${s.ip} (${s.rssi} dBm) | ${s.cpuMhz||240}MHz | ${s.fps.toFixed(1)}/${s.fpsCap||30} FPS | Heap ${Math.round(s.freeHeap/1024)} KB | SD ${s.sdMounted?'OK':'--'} | ${s.muted?'MUTED':'SND'} | OTA: ${s.otaStatus}`;
     $('muteBtn').textContent=s.muted?'Unmute Speaker':'Mute Speaker';$('acCnt').textContent=s.aircraftCount;
-    $('acBody').innerHTML=s.aircraft.map(a=>`<tr style="cursor:pointer" onclick="selHex='${a.hex}';showSel()"><td><b>${a.cs}</b></td><td>${a.t}</td><td>${a.d.toFixed(1)}</td><td>${a.gnd?'GND':a.alt}</td><td>${Math.round(a.spd)}</td><td>${a.f}</td></tr>`).join('')||'<tr><td colspan="6" style="color:var(--mu)">No aircraft</td></tr>';
+    const air=(s.aircraft||[]).filter(a=>!a.gnd);
+    $('kTot').textContent=s.aircraftCount;$('kAir').textContent=air.length;$('kMil').textContent=s.milCount||0;$('kWtc').textContent=s.watchCount||0;
+    $('kCls').textContent=air.length?(Math.min(...air.map(a=>a.d)).toFixed(1)+(s.units?'km':'nm')):'--';
+    if(webAudioOn){
+      (s.aircraft||[]).forEach(a=>{
+        if((a.emg||(a.f||'').includes('W'))&&!seenAlertHex.has(a.hex)){
+          seenAlertHex.add(a.hex);pingBrowser(a.emg?1320:880,a.emg?1760:1175);
+        }
+      });
+    }
+    renderAcTable();
     if(selHex)showSel();
   }catch(e){}
 }
@@ -460,6 +559,7 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         }
 
         String url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + urlEncode(q);
+        PauseAdsbGuard guard;
         WiFiClientSecure client;
         client.setInsecure();
         client.setTimeout(8);
@@ -513,6 +613,7 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
                  "way[\"aeroway\"=\"aerodrome\"][\"iata\"](around:180000,%.4f,%.4f););out center 20;",
                  settings.homeLat, settings.homeLon, settings.homeLat, settings.homeLon);
 
+        PauseAdsbGuard guard;
         WiFiClientSecure client;
         client.setInsecure();
         client.setTimeout(10);
@@ -696,6 +797,8 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         doc["freeHeap"]      = ESP.getFreeHeap();
         doc["minHeap"]       = ESP.getMinFreeHeap();
         doc["fps"]           = currentFps;
+        doc["fpsCap"]        = settings.fpsCap;
+        doc["cpuMhz"]        = settings.cpuMhz;
         doc["radiusNm"]      = settings.radiusNm;
         doc["theme"]         = settings.theme;
         doc["units"]         = settings.units;
@@ -799,11 +902,26 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         []() {
             HTTPUpload& upload = s_server.upload();
             if (upload.status == UPLOAD_FILE_START) {
+                AdsbClient::setPaused(true);
+                uint32_t waitStart = millis();
+                while (AdsbClient::isBusy() && (millis() - waitStart) < 3000UL) delay(15);
                 s_otaUploadOk = Update.begin(UPDATE_SIZE_UNKNOWN);
             } else if (upload.status == UPLOAD_FILE_WRITE && s_otaUploadOk) {
-                if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) s_otaUploadOk = false;
-            } else if (upload.status == UPLOAD_FILE_END && s_otaUploadOk) {
-                s_otaUploadOk = Update.end(true);
+                if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+                    s_otaUploadOk = false;
+                    Update.abort();
+                }
+            } else if (upload.status == UPLOAD_FILE_END) {
+                if (s_otaUploadOk) {
+                    s_otaUploadOk = Update.end(true);
+                } else {
+                    Update.abort();
+                }
+                if (!s_otaUploadOk) AdsbClient::setPaused(false);
+            } else if (upload.status == UPLOAD_FILE_ABORTED) {
+                Update.abort();
+                s_otaUploadOk = false;
+                AdsbClient::setPaused(false);
             }
         }
     );

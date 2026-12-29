@@ -128,6 +128,8 @@ private:
                                   int16_t& x, int16_t& y) const;
 
     uint16_t altitudeColor(const AircraftData& ac, bool blinkOn) const;
+    uint16_t sidebarBg() const { return (_activeTheme == THEME_NIGHT) ? 0x1000 : COL_SIDEBAR_BG; }
+    uint16_t dividerCol() const { return (_activeTheme == THEME_NIGHT) ? 0x4000 : COL_BORDER; }
 
     void rotatePoint(float eastNm, float northNm, float& outX, float& outY) const;
     void drawRadarFrame(const RadarSnapshot& snapshot, const AppSettings& settings,
