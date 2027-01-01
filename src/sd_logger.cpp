@@ -73,7 +73,11 @@ namespace SdLogger {
 
 bool begin(bool enabled) {
     if (!enabled) {
-        s_mounted = false;
+        if (s_mounted) {
+            SD.end();
+            s_mounted = false;
+            Serial.println("[sd] Unmounted (buffers freed)");
+        }
         return false;
     }
     if (s_mounted) return true;

@@ -2,35 +2,20 @@
 
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
-#include <HTTPClient.h>
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
 #include "adsb_client.h"
+#include "geo_service.h"
 #include "ota_updater.h"
 #include "sd_logger.h"
 #include "settings.h"
 
 namespace {
-
-// Prevents dual concurrent mbedTLS sessions or flash contention between Core 0 and Core 1
-struct PauseAdsbGuard {
-    PauseAdsbGuard() {
-        AdsbClient::setPaused(true);
-        uint32_t start = millis();
-        while (AdsbClient::isBusy() && (millis() - start) < 3500UL) {
-            delay(15);
-        }
-    }
-    ~PauseAdsbGuard() {
-        AdsbClient::setPaused(false);
-    }
-};
 
 WebServer s_server(80);
 bool      s_running       = false;
@@ -38,35 +23,6 @@ bool      s_mdnsStarted   = false;
 LanAction s_pendingAction = LAN_ACTION_NONE;
 bool      s_otaUploadOk   = false;
 uint32_t  s_lastPollMs    = 0;
-
-String urlEncode(const String& s) {
-    String out;
-    out.reserve(s.length() * 2);
-    const char* hex = "0123456789ABCDEF";
-    for (size_t i = 0; i < s.length(); ++i) {
-        uint8_t c = static_cast<uint8_t>(s[i]);
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
-            out += static_cast<char>(c);
-        } else if (c == ' ') {
-            out += '+';
-        } else {
-            out += '%';
-            out += hex[(c >> 4) & 0x0F];
-            out += hex[c & 0x0F];
-        }
-    }
-    return out;
-}
-
-float quickDistNm(double lat1, double lon1, double lat2, double lon2) {
-    constexpr double D2R = 0.017453292519943295;
-    double dLat = (lat2 - lat1) * D2R;
-    double dLon = (lon2 - lon1) * D2R;
-    double a = sin(dLat * 0.5) * sin(dLat * 0.5) +
-               cos(lat1 * D2R) * cos(lat2 * D2R) * sin(dLon * 0.5) * sin(dLon * 0.5);
-    return static_cast<float>(EARTH_RADIUS_NM * 2.0 * atan2(sqrt(a), sqrt(max(0.0, 1.0 - a))));
-}
 
 // Clean 4-tab Dashboard + Live HTML5 Canvas Radar served straight from PROGMEM!
 const char INDEX_HTML[] PROGMEM = R"rawliteral(<!doctype html>
@@ -646,60 +602,32 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         s_server.send(200, "application/json", "{\"ok\":true}");
     });
 
-    // Address / city / airport geocoder via OpenStreetMap Nominatim
+    // Address / city / airport geocoder (shared GeoService used by BOTH CYD & Web UI)
     s_server.on("/api/geocode", HTTP_GET, []() {
         String q = s_server.arg("q");
         q.trim();
-        if (q.length() < 2 || WiFi.status() != WL_CONNECTED) {
-            s_server.send(400, "application/json", "{\"ok\":false}");
+        double lat = 0.0, lon = 0.0;
+        String name, err;
+        if (!GeoService::geocodeAddress(q.c_str(), lat, lon, name, err)) {
+            JsonDocument out;
+            out["ok"] = false;
+            out["error"] = err;
+            String resp;
+            serializeJson(out, resp);
+            s_server.send(404, "application/json", resp);
             return;
         }
-
-        String url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + urlEncode(q);
-        PauseAdsbGuard guard;
-        WiFiClientSecure client;
-        client.setInsecure();
-        client.setTimeout(8);
-
-        HTTPClient http;
-        http.useHTTP10(true);
-        http.setConnectTimeout(6000);
-        http.setTimeout(8000);
-        http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
-
-        if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK) {
-            http.end();
-            s_server.send(502, "application/json", "{\"ok\":false}");
-            return;
-        }
-
-        JsonDocument filter;
-        filter[0]["lat"]          = true;
-        filter[0]["lon"]          = true;
-        filter[0]["display_name"] = true;
-        JsonDocument doc;
-        DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
-        http.end();
-
-        if (err || !doc.is<JsonArray>() || doc.as<JsonArray>().size() == 0) {
-            s_server.send(404, "application/json", "{\"ok\":false}");
-            return;
-        }
-
-        JsonObject first = doc[0];
         JsonDocument out;
         out["ok"]   = true;
-        out["lat"]  = strtod(first["lat"] | "0", nullptr);
-        out["lon"]  = strtod(first["lon"] | "0", nullptr);
-        out["name"] = first["display_name"] | "";
+        out["lat"]  = lat;
+        out["lon"]  = lon;
+        out["name"] = name;
         String resp;
         serializeJson(out, resp);
         s_server.send(200, "application/json", resp);
     });
 
-    // Automatic 3 nearest airports lookup:
-    // Accepts ?lat=&lon= directly (works BEFORE saving!), with 3-tier failover:
-    //   1. overpass-api.de  ->  2. overpass.kumi.systems  ->  3. nominatim.openstreetmap.org
+    // 3 nearest airports lookup (shared GeoService: ?lat=&lon=, 3-tier failover)
     s_server.on("/api/airports/nearest", HTTP_GET, [&settings]() {
         double hLat = settings.homeLat;
         double hLon = settings.homeLon;
@@ -712,151 +640,18 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
                 hLon = qLon;
             }
         }
-        if ((fabs(hLat) < 0.0001 && fabs(hLon) < 0.0001) || WiFi.status() != WL_CONNECTED) {
-            s_server.send(400, "application/json",
-                          "{\"ok\":false,\"error\":\"Set Home Latitude & Longitude first\",\"airports\":[]}");
-            return;
-        }
-
-        PauseAdsbGuard guard;
-
-        struct FoundApt { char code[6]; double lat; double lon; float dist; };
-        FoundApt top[3];
-        memset(top, 0, sizeof(top));
-        int foundCnt = 0;
-        const char* usedSource = "";
-
-        auto insertApt = [&](const char* rawCode, double lat, double lon) {
-            if (!rawCode || rawCode[0] == '\0') return;
-            if (!std::isfinite(lat) || !std::isfinite(lon) || (fabs(lat) < 0.001 && fabs(lon) < 0.001)) return;
-            char code[6];
-            strlcpy(code, rawCode, sizeof(code));
-            for (char* p = code; *p; ++p) {
-                if (*p >= 'a' && *p <= 'z') *p = static_cast<char>(*p - 32);
-            }
-            float d = quickDistNm(hLat, hLon, lat, lon);
-            for (int i = 0; i < foundCnt; ++i) {
-                if (strcmp(top[i].code, code) == 0) return;
-            }
-            if (foundCnt < 3 || d < top[2].dist) {
-                int pos = (foundCnt < 3) ? foundCnt : 2;
-                while (pos > 0 && d < top[pos - 1].dist) {
-                    if (pos < 3) top[pos] = top[pos - 1];
-                    --pos;
-                }
-                strlcpy(top[pos].code, code, sizeof(top[pos].code));
-                top[pos].lat  = lat;
-                top[pos].lon  = lon;
-                top[pos].dist = d;
-                if (foundCnt < 3) ++foundCnt;
-            }
-        };
-
-        // Tier 1 & 2: Overpass primary + Kumi mirror (fast node-only IATA/ICAO search!)
-        char query[200];
-        snprintf(query, sizeof(query),
-                 "[out:json][timeout:8];node[\"aeroway\"=\"aerodrome\"][\"iata\"](around:160000,%.4f,%.4f);out 18;",
-                 hLat, hLon);
-        String body = "data=" + urlEncode(query);
-        const char* mirrors[2] = {
-            "https://overpass-api.de/api/interpreter",
-            "https://overpass.kumi.systems/api/interpreter"
-        };
-        const char* mirrorNames[2] = {"Overpass", "Overpass-Kumi"};
-
-        for (int m = 0; m < 2 && foundCnt == 0; ++m) {
-            WiFiClientSecure client;
-            client.setInsecure();
-            client.setTimeout(9);
-            HTTPClient http;
-            http.useHTTP10(true);
-            http.setConnectTimeout(6000);
-            http.setTimeout(9000);
-            http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
-            if (!http.begin(client, mirrors[m])) continue;
-            http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-            int code = http.POST(body);
-            if (code == HTTP_CODE_OK) {
-                JsonDocument filter;
-                filter["elements"][0]["lat"]          = true;
-                filter["elements"][0]["lon"]          = true;
-                filter["elements"][0]["tags"]["iata"] = true;
-                filter["elements"][0]["tags"]["icao"] = true;
-                JsonDocument doc;
-                http.getStream().setTimeout(0);
-                if (!deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter))) {
-                    for (JsonObject el : doc["elements"].as<JsonArray>()) {
-                        const char* cs = el["tags"]["icao"] | (el["tags"]["iata"] | "");
-                        insertApt(cs, el["lat"] | 0.0, el["lon"] | 0.0);
-                    }
-                    if (foundCnt > 0) usedSource = mirrorNames[m];
-                }
-            }
-            http.end();
-        }
-
-        // Tier 3 fallback: OpenStreetMap Nominatim airport search (small fast JSON)
-        if (foundCnt == 0) {
-            double dLat = 1.6;
-            double cosLat = fabs(cos(hLat * 0.017453292519943295));
-            double dLon = (cosLat > 0.2) ? (1.6 / cosLat) : 4.0;
-            char nUrl[220];
-            snprintf(nUrl, sizeof(nUrl),
-                     "https://nominatim.openstreetmap.org/search?format=json&limit=8&q=international+airport"
-                     "&viewbox=%.3f,%.3f,%.3f,%.3f&bounded=1&extratags=1",
-                     hLon - dLon, hLat + dLat, hLon + dLon, hLat - dLat);
-
-            WiFiClientSecure client;
-            client.setInsecure();
-            client.setTimeout(8);
-            HTTPClient http;
-            http.useHTTP10(true);
-            http.setConnectTimeout(6000);
-            http.setTimeout(8000);
-            http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
-            if (http.begin(client, nUrl) && http.GET() == HTTP_CODE_OK) {
-                JsonDocument filter;
-                filter[0]["lat"]              = true;
-                filter[0]["lon"]              = true;
-                filter[0]["name"]             = true;
-                filter[0]["extratags"]["iata"] = true;
-                filter[0]["extratags"]["icao"] = true;
-                JsonDocument doc;
-                http.getStream().setTimeout(0);
-                if (!deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter)) && doc.is<JsonArray>()) {
-                    int autoIdx = 1;
-                    for (JsonObject el : doc.as<JsonArray>()) {
-                        const char* cs = el["extratags"]["icao"] | (el["extratags"]["iata"] | "");
-                        char fallback[6];
-                        if (!cs || cs[0] == '\0') {
-                            snprintf(fallback, sizeof(fallback), "AP%d", autoIdx++);
-                            cs = fallback;
-                        }
-                        insertApt(cs, strtod(el["lat"] | "0", nullptr), strtod(el["lon"] | "0", nullptr));
-                    }
-                    if (foundCnt > 0) usedSource = "Nominatim";
-                }
-            }
-            http.end();
-        }
-
-        JsonDocument out;
-        out["ok"]     = (foundCnt > 0);
-        out["source"] = usedSource;
-        if (foundCnt == 0) {
-            out["error"] = "All airport APIs were busy or returned none nearby — try again shortly or type CODE:lat,lon.";
-        }
-        JsonArray arr = out["airports"].to<JsonArray>();
-        for (int i = 0; i < foundCnt; ++i) {
-            JsonObject o = arr.add<JsonObject>();
-            o["code"] = top[i].code;
-            o["lat"]  = top[i].lat;
-            o["lon"]  = top[i].lon;
-            o["dist"] = top[i].dist;
-        }
+        char aptsStr[AIRPORTS_STR_MAX_LEN];
+        String summary, source, err, arrJson;
+        bool ok = GeoService::findNearestAirports(hLat, hLon, aptsStr, sizeof(aptsStr),
+                                                  summary, source, err, &arrJson);
         String resp;
-        serializeJson(out, resp);
-        s_server.send(foundCnt > 0 ? 200 : 502, "application/json", resp);
+        resp.reserve(arrJson.length() + 128);
+        resp = ok ? "{\"ok\":true,\"source\":\"" : "{\"ok\":false,\"error\":\"";
+        resp += ok ? source : err;
+        resp += "\",\"airports\":";
+        resp += arrJson;
+        resp += "}";
+        s_server.send(ok ? 200 : 502, "application/json", resp);
     });
 
     // Saved Multi-SSID Wi-Fi Manager APIs (NEVER exposes passwords!)

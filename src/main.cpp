@@ -2,11 +2,14 @@
 #include <TFT_eSPI.h>
 #include <WiFi.h>
 #include <esp_bt.h>
+#include <cmath>
+#include <cstdlib>
 #include <ctime>
 
 #include "adsb_client.h"
 #include "audio_alerts.h"
 #include "config.h"
+#include "geo_service.h"
 #include "i18n.h"
 #include "lan_web.h"
 #include "ota_updater.h"
@@ -15,6 +18,7 @@
 #include "sd_logger.h"
 #include "settings.h"
 #include "settings_menu.h"
+#include "touch_input.h"
 #include "touch_manager.h"
 
 namespace {
@@ -502,6 +506,149 @@ void loop() {
                         SettingsStore::save(g_settings);
                         AudioAlerts::playConfirmBeep();
                         break;
+                    case MENU_EDIT_ADDR: {
+                        char query[64] = {0};
+                        if (TouchInput::editText(g_tft, g_settings, "SEARCH ADDRESS / CITY", "", query, sizeof(query)) && query[0] != '\0') {
+                            TouchInput::showBusyScreen(g_tft, g_settings, "SEARCHING...", query);
+                            double lat = 0.0, lon = 0.0;
+                            String name, err;
+                            if (GeoService::geocodeAddress(query, lat, lon, name, err)) {
+                                g_settings.homeLat = lat;
+                                g_settings.homeLon = lon;
+                                g_settings.configured = true;
+                                SettingsStore::save(g_settings);
+                                AdsbClient::updateSettings(g_settings, true);
+                                char okBuf[40];
+                                snprintf(okBuf, sizeof(okBuf), "%.4f, %.4f", lat, lon);
+                                TouchInput::showBusyScreen(g_tft, g_settings, "LOCATION SET!", okBuf);
+                            } else {
+                                TouchInput::showBusyScreen(g_tft, g_settings, "NOT FOUND", err.c_str(), COL_WARN);
+                            }
+                            delay(1300);
+                        }
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_EDIT_LAT: {
+                        char buf[16];
+                        snprintf(buf, sizeof(buf), "%.4f", g_settings.homeLat);
+                        if (TouchInput::editNumber(g_tft, g_settings, "HOME LATITUDE", buf, buf, sizeof(buf))) {
+                            double v = strtod(buf, nullptr);
+                            if (std::isfinite(v) && v >= -90.0 && v <= 90.0) {
+                                g_settings.homeLat = v;
+                                g_settings.configured = true;
+                                SettingsStore::save(g_settings);
+                                AdsbClient::updateSettings(g_settings, true);
+                            }
+                        }
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_EDIT_LON: {
+                        char buf[16];
+                        snprintf(buf, sizeof(buf), "%.4f", g_settings.homeLon);
+                        if (TouchInput::editNumber(g_tft, g_settings, "HOME LONGITUDE", buf, buf, sizeof(buf))) {
+                            double v = strtod(buf, nullptr);
+                            if (std::isfinite(v) && v >= -180.0 && v <= 180.0) {
+                                g_settings.homeLon = v;
+                                g_settings.configured = true;
+                                SettingsStore::save(g_settings);
+                                AdsbClient::updateSettings(g_settings, true);
+                            }
+                        }
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_FIND_AIRPORTS: {
+                        TouchInput::showBusyScreen(g_tft, g_settings, "FINDING AIRPORTS", "Overpass / Kumi / Nominatim...");
+                        char newApts[AIRPORTS_STR_MAX_LEN];
+                        String summary, source, err;
+                        if (GeoService::findNearestAirports(g_settings.homeLat, g_settings.homeLon,
+                                                            newApts, sizeof(newApts), summary, source, err)) {
+                            strlcpy(g_settings.airportsStr, newApts, sizeof(g_settings.airportsStr));
+                            SettingsStore::save(g_settings);
+                            applyTouchAndDisplay();
+                            AdsbClient::updateSettings(g_settings, false);
+                            TouchInput::showBusyScreen(g_tft, g_settings, "AIRPORTS ADDED!", summary.c_str());
+                        } else {
+                            TouchInput::showBusyScreen(g_tft, g_settings, "AIRPORT ERROR", err.c_str(), COL_WARN);
+                        }
+                        delay(1500);
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_EDIT_CUSTOM_URL: {
+                        char buf[CUSTOM_URL_MAX_LEN];
+                        if (TouchInput::editText(g_tft, g_settings, "CUSTOM JSON URL", g_settings.customUrl, buf, sizeof(buf))) {
+                            strlcpy(g_settings.customUrl, buf, sizeof(g_settings.customUrl));
+                            if (buf[0] != '\0') g_settings.sourceMode = SOURCE_CUSTOM_URL;
+                            SettingsStore::save(g_settings);
+                            AdsbClient::updateSettings(g_settings, true);
+                        }
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_EDIT_WATCHLIST: {
+                        char buf[WATCHLIST_MAX_LEN];
+                        if (TouchInput::editText(g_tft, g_settings, "WATCHLIST (COMMA SEP)", g_settings.watchlist, buf, sizeof(buf))) {
+                            strlcpy(g_settings.watchlist, buf, sizeof(g_settings.watchlist));
+                            SettingsStore::save(g_settings);
+                            AdsbClient::updateSettings(g_settings, true);
+                        }
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_JOIN_WIFI: {
+                        char ssid[33] = {0};
+                        if (TouchInput::pickWifiNetwork(g_tft, g_settings, ssid, sizeof(ssid))) {
+                            char pass[65] = {0};
+                            char pTitle[44];
+                            snprintf(pTitle, sizeof(pTitle), "PASS: %s", ssid);
+                            if (TouchInput::editText(g_tft, g_settings, pTitle, "", pass, sizeof(pass))) {
+                                SettingsStore::addOrUpdateSavedWifi(ssid, pass);
+                                g_settings.demoMode = false;
+                                g_settings.configured = true;
+                                SettingsStore::save(g_settings);
+                                TouchInput::showBusyScreen(g_tft, g_settings, "CONNECTING...", ssid);
+                                WiFi.mode(WIFI_STA);
+                                WiFi.setSleep(false);
+                                WiFi.begin(ssid, pass);
+                                uint32_t st = millis();
+                                while (WiFi.status() != WL_CONNECTED && (millis() - st) < 12000UL) delay(150);
+                                if (WiFi.status() == WL_CONNECTED) {
+                                    LanWeb::start();
+                                    TouchInput::showBusyScreen(g_tft, g_settings, "CONNECTED!", WiFi.localIP().toString().c_str());
+                                    delay(1200);
+                                } else {
+                                    TouchInput::showBusyScreen(g_tft, g_settings, "FAILED", "Check password & retry", COL_WARN);
+                                    delay(1400);
+                                }
+                            }
+                        }
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_BROWSE_FLIGHTS: {
+                        char hex[8] = {0}, cs[10] = {0};
+                        if (TouchInput::browseFlights(g_tft, g_snapshot, g_settings, hex, cs)) {
+                            g_ui.lockAircraft(hex, cs, millis());
+                            if (g_settings.routeLookup && !g_settings.demoMode) {
+                                AdsbClient::requestTargetInfo(cs, hex);
+                            }
+                            closeOnDeviceSettings();
+                        } else {
+                            SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                            g_menuOpenedMs = millis();
+                        }
+                        break;
+                    }
                     case MENU_CALIBRATE:
                         g_settings.runTouchCalNext = true;
                         maybeRunTouchCalibration();

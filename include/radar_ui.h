@@ -38,6 +38,15 @@ public:
                          const RadarSnapshot& snapshot, const AppSettings& settings, uint32_t nowMs);
 
     void clearSelection();
+    void lockAircraft(const char* hex, const char* callsign, uint32_t nowMs) {
+        if (!hex || hex[0] == '\0') return;
+        strlcpy(_lockedHex, hex, sizeof(_lockedHex));
+        strlcpy(_lockedCallsign, callsign ? callsign : hex, sizeof(_lockedCallsign));
+        _lockedLastSeenMs = nowMs;
+        _detailPage = 0;
+        _hasLock = true;
+        _sidebarDirty = true;
+    }
 
     const char* lockedCallsign() const { return _hasLock ? _lockedCallsign : nullptr; }
     const char* lockedHex() const      { return _hasLock ? _lockedHex : nullptr; }
