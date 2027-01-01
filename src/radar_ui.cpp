@@ -1222,7 +1222,7 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
 
         if (snapshot.closestAirborneIdx >= 0 && snapshot.closestAirborneIdx < static_cast<int16_t>(snapshot.count)) {
             const AircraftData& nearest = snapshot.aircraft[snapshot.closestAirborneIdx];
-            _tft.drawFastHLine(SIDEBAR_X + 4, 72, SIDEBAR_W - 8, proxActive ? _palette.proxRing : COL_BORDER);
+            _tft.drawFastHLine(SIDEBAR_X + 4, 72, SIDEBAR_W - 8, proxActive ? _palette.proxRing : dCol);
             _tft.setTextColor(proxActive ? _palette.proxRing : COL_TEXT_DIM, sBg);
             _tft.drawString(proxActive ? L.proxAlert : L.nearest, sx, 78, 1);
             _tft.setTextColor(altitudeColor(nearest, false), sBg);
@@ -1233,11 +1233,11 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
                      displayDistance(nearest.distanceNm, settings.units),
                      distUnitLower(settings.units),
                      nearest.approaching ? " IN" : "");
-            _tft.setTextColor(COL_WHITE, sBg);
+            _tft.setTextColor(fgMain, sBg);
             _tft.drawString(nDist, sx, 102, 1);
         }
 
-        _tft.drawFastHLine(SIDEBAR_X + 4, 118, SIDEBAR_W - 8, COL_BORDER);
+        _tft.drawFastHLine(SIDEBAR_X + 4, 118, SIDEBAR_W - 8, dCol);
         _tft.fillCircle(sx + 3, 127, 2, COL_ALT_LOW);
         _tft.setTextColor(COL_TEXT_DIM, sBg);
         _tft.drawString("<5k", sx + 9, 124, 1);
@@ -1254,8 +1254,33 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
         _tft.fillRect(sx + 38, 147, 5, 5, COL_MILITARY);
         _tft.drawString("MIL", sx + 46, 146, 1);
 
-        _tft.setTextColor(_palette.gridLabel, sBg);
-        _tft.drawString(L.holdHint, sx, 162, 1);
+        if (snapshot.metar.valid) {
+            uint16_t catCol = (_activeTheme == THEME_NIGHT) ? 0xF800 : _palette.sweepLead;
+            if (_activeTheme != THEME_NIGHT) {
+                if (strcmp(snapshot.metar.fltCat, "MVFR") == 0)      catCol = COL_ALT_CRUISE;
+                else if (strcmp(snapshot.metar.fltCat, "IFR") == 0)  catCol = COL_ERROR;
+                else if (strcmp(snapshot.metar.fltCat, "LIFR") == 0) catCol = COL_ALT_HIGH;
+            }
+            char mLine1[20], mLine2[20];
+            snprintf(mLine1, sizeof(mLine1), "%s %s", snapshot.metar.station, snapshot.metar.fltCat);
+            if (snapshot.metar.hasTemp) {
+                snprintf(mLine2, sizeof(mLine2), "%s/%dkt %dC",
+                         snapshot.metar.windDir[0] ? snapshot.metar.windDir : "---",
+                         static_cast<int>(snapshot.metar.windKt),
+                         static_cast<int>(snapshot.metar.tempC));
+            } else {
+                snprintf(mLine2, sizeof(mLine2), "%s/%dkt",
+                         snapshot.metar.windDir[0] ? snapshot.metar.windDir : "---",
+                         static_cast<int>(snapshot.metar.windKt));
+            }
+            _tft.setTextColor(catCol, sBg);
+            _tft.drawString(mLine1, sx, 158, 1);
+            _tft.setTextColor(fgMain, sBg);
+            _tft.drawString(mLine2, sx, 167, 1);
+        } else {
+            _tft.setTextColor(_palette.gridLabel, sBg);
+            _tft.drawString(L.holdHint, sx, 162, 1);
+        }
     }
 
     _lastCount       = snapshot.count;
@@ -1272,6 +1297,7 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
     _lastRssi        = snapshot.wifiRssi;
     _lastStatus      = snapshot.status;
     _lastUpdateStamp = snapshot.lastUpdateMs;
+    _lastMetarStamp  = snapshot.metar.lastFetchMs;
     _lastProxActive  = proxActive;
     _lastQuietActive = quietActive;
     _lastSdMounted   = sdMounted;
@@ -1345,6 +1371,7 @@ void RadarUI::render(const RadarSnapshot& snapshot, const AppSettings& settings,
                            _lastMaxAlt != settings.maxAltFt ||
                            _lastStatus != snapshot.status ||
                            _lastUpdateStamp != snapshot.lastUpdateMs ||
+                           _lastMetarStamp != snapshot.metar.lastFetchMs ||
                            _lastProxActive != proxActive ||
                            _lastQuietActive != quietActive ||
                            _lastSdMounted != sdMounted ||

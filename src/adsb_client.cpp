@@ -13,10 +13,14 @@
 
 namespace {
 
-constexpr double DEG_TO_RAD_D      = 0.017453292519943295;
-constexpr double RAD_TO_DEG_D      = 57.29577951308232;
-constexpr float  MAX_SEEN_POS_SEC  = 120.0f;
-constexpr size_t ROUTE_CACHE_SIZE  = 8;
+constexpr double DEG_TO_RAD_D         = 0.017453292519943295;
+constexpr double RAD_TO_DEG_D         = 57.29577951308232;
+constexpr float  MAX_SEEN_POS_SEC     = 120.0f;
+constexpr size_t ROUTE_CACHE_SIZE     = 8;
+constexpr uint32_t METAR_REFRESH_MS   = 600000UL;  // 10 min NOAA METAR cache
+constexpr uint32_t FEED_COOLDOWN_MS   = 300000UL;  // 5 min circuit-breaker skip for failing mirrors
+constexpr uint8_t  FEED_FAIL_THRESH   = 2;
+constexpr size_t   UNIQUE_HEX_SLOTS   = 256;       // 1 KB compact RAM ring set
 
 // ---------------------------------------------------------------------------
 // Buffered Stream Wrapper (eliminates 1-byte-at-a-time TLS reads in ArduinoJson)
@@ -104,6 +108,87 @@ volatile bool     s_infoPending         = false;
 
 RouteInfo         s_routeCache[ROUTE_CACHE_SIZE];
 uint8_t           s_routeCacheNext = 0;
+
+// Per-feed circuit breaker state (0=FI2, 1=FI3, 2=APL, 3=LOL)
+uint8_t           s_feedFailCount[4]       = {0, 0, 0, 0};
+uint32_t          s_feedCooldownUntilMs[4] = {0, 0, 0, 0};
+
+// Compact RAM-only unique hex set & session records (zero Flash wear!)
+uint32_t          s_seenHexes[UNIQUE_HEX_SLOTS];
+SessionStats      s_sessionStats;
+char              s_lastMetarStation[6] = {0};
+uint32_t          s_nextMetarMs         = 0;
+
+int mirrorHealthSlot(const char* badge) {
+    if (!badge) return -1;
+    if (strcmp(badge, "FI") == 0)  return 0;
+    if (strcmp(badge, "FI3") == 0) return 1;
+    if (strcmp(badge, "APL") == 0) return 2;
+    if (strcmp(badge, "LOL") == 0) return 3;
+    return -1;
+}
+
+uint32_t parseHex24(const char* hex) {
+    if (!hex || hex[0] == '\0') return 0;
+    uint32_t v = 0;
+    for (int i = 0; i < 6 && hex[i]; ++i) {
+        char c = hex[i];
+        uint32_t d = 0;
+        if (c >= '0' && c <= '9')      d = static_cast<uint32_t>(c - '0');
+        else if (c >= 'A' && c <= 'F') d = static_cast<uint32_t>(10 + c - 'A');
+        else if (c >= 'a' && c <= 'f') d = static_cast<uint32_t>(10 + c - 'a');
+        else continue;
+        v = (v << 4) | d;
+    }
+    return v;
+}
+
+void recordUniqueAndStats(const AircraftData& ac) {
+    uint32_t h = parseHex24(ac.hex);
+    if (h != 0) {
+        size_t idx = (h * 2654435761U) & (UNIQUE_HEX_SLOTS - 1);
+        for (size_t step = 0; step < 8; ++step) {
+            size_t slot = (idx + step) & (UNIQUE_HEX_SLOTS - 1);
+            if (s_seenHexes[slot] == h) break;
+            if (s_seenHexes[slot] == 0) {
+                s_seenHexes[slot] = h;
+                ++s_sessionStats.uniqueSeen;
+                break;
+            }
+        }
+    }
+    if (!ac.onGround) {
+        if (s_sessionStats.closestDistNm <= 0.0f || ac.distanceNm < s_sessionStats.closestDistNm) {
+            s_sessionStats.closestDistNm = ac.distanceNm;
+            strlcpy(s_sessionStats.closestCs, ac.callsign, sizeof(s_sessionStats.closestCs));
+        }
+        if (ac.altitudeFt > s_sessionStats.highestAltFt) {
+            s_sessionStats.highestAltFt = ac.altitudeFt;
+            strlcpy(s_sessionStats.highestCs, ac.callsign, sizeof(s_sessionStats.highestCs));
+        }
+        if (ac.speedKt > s_sessionStats.fastestKt) {
+            s_sessionStats.fastestKt = ac.speedKt;
+            strlcpy(s_sessionStats.fastestCs, ac.callsign, sizeof(s_sessionStats.fastestCs));
+        }
+    }
+}
+
+bool extractFirstIcao(const char* airportsStr, char outIcao[6]) {
+    outIcao[0] = '\0';
+    if (!airportsStr || airportsStr[0] == '\0') return false;
+    const char* p = airportsStr;
+    while (*p == ' ' || *p == ';' || *p == '\n' || *p == '\r') ++p;
+    size_t len = 0;
+    while (*p && *p != ':' && *p != ',' && *p != ';' && *p != ' ' && len < 5) {
+        char c = *p++;
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            outIcao[len++] = c;
+        }
+    }
+    outIcao[len] = '\0';
+    return (len == 4);  // AviationWeather.gov expects 4-char ICAO station IDs
+}
 
 void trimCopy(char* dst, size_t dstSize, const char* src) {
     if (!dst || dstSize == 0) return;
@@ -308,13 +393,96 @@ void commitSnapshot(const RadarSnapshot& src, uint32_t expectedEpoch) {
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         if (s_settingsEpoch == expectedEpoch) {
             RouteInfo preserveRoute = s_snapshot.route;
+            MetarInfo preserveMetar = s_snapshot.metar;
             uint32_t nextSeq = s_snapshot.seq + 1;
             s_snapshot = src;
             s_snapshot.route = preserveRoute;
+            s_snapshot.metar = preserveMetar;
+            s_snapshot.stats = s_sessionStats;
             s_snapshot.seq   = nextSeq;
         }
         xSemaphoreGive(s_mutex);
     }
+}
+
+void setSnapshotMetar(const MetarInfo& m) {
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_snapshot.metar = m;
+        ++s_snapshot.seq;
+        xSemaphoreGive(s_mutex);
+    }
+}
+
+void performMetarLookup(const char* icao) {
+    if (!icao || icao[0] == '\0' || WiFi.status() != WL_CONNECTED) return;
+
+    char url[96];
+    snprintf(url, sizeof(url), AVIATION_WEATHER_METAR_FMT, icao);
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(6);
+
+    HTTPClient http;
+    http.useHTTP10(true);
+    http.setConnectTimeout(5000);
+    http.setTimeout(6500);
+    http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
+
+    if (!http.begin(client, url)) return;
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        http.end();
+        Serial.printf("[metar] %s HTTP %d\n", icao, code);
+        return;
+    }
+
+    JsonDocument filter;
+    filter[0]["icaoId"] = true;
+    filter[0]["fltCat"] = true;
+    filter[0]["wdir"]   = true;
+    filter[0]["wspd"]   = true;
+    filter[0]["temp"]   = true;
+    filter[0]["visib"]  = true;
+    filter[0]["altim"]  = true;
+
+    BufferedStream bStream(http.getStream(), 4500UL);
+    bStream.setConnectedCheck(&client);
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, bStream, DeserializationOption::Filter(filter));
+    http.end();
+
+    if (err || !doc.is<JsonArray>() || doc.as<JsonArray>().size() == 0) return;
+
+    JsonObject obj = doc[0];
+    MetarInfo m;
+    memset(&m, 0, sizeof(m));
+    strlcpy(m.station, obj["icaoId"] | icao, sizeof(m.station));
+    strlcpy(m.fltCat, obj["fltCat"] | "VFR", sizeof(m.fltCat));
+
+    if (obj["wdir"].is<int>() || obj["wdir"].is<float>()) {
+        snprintf(m.windDir, sizeof(m.windDir), "%03d", obj["wdir"].as<int>());
+    } else if (obj["wdir"].is<const char*>()) {
+        strlcpy(m.windDir, obj["wdir"].as<const char*>(), sizeof(m.windDir));
+    } else {
+        strlcpy(m.windDir, "CALM", sizeof(m.windDir));
+    }
+    m.windKt = static_cast<int16_t>(obj["wspd"] | 0);
+    if (obj["temp"].is<float>() || obj["temp"].is<int>()) {
+        m.tempC = static_cast<int16_t>(roundf(obj["temp"].as<float>()));
+        m.hasTemp = true;
+    }
+    if (obj["visib"].is<const char*>()) {
+        strlcpy(m.visib, obj["visib"].as<const char*>(), sizeof(m.visib));
+    } else if (obj["visib"].is<float>() || obj["visib"].is<int>()) {
+        snprintf(m.visib, sizeof(m.visib), "%.1f", obj["visib"].as<float>());
+    }
+    m.altim       = obj["altim"] | 0.0f;
+    m.valid       = true;
+    m.lastFetchMs = millis();
+
+    setSnapshotMetar(m);
+    Serial.printf("[metar] %s %s %s/%dkt %dC\n", m.station, m.fltCat, m.windDir, m.windKt, m.tempC);
 }
 
 void setStatusOnly(NetStatus status, int16_t httpCode = 0) {
@@ -417,6 +585,7 @@ void generateDemoSnapshot(const AppSettings& settings, uint32_t expectedEpoch) {
 
         if (ac.dbFlags & DBFLAG_MILITARY) ++s_workSnapshot.milCount;
         if (ac.watched) ++s_workSnapshot.watchCount;
+        recordUniqueAndStats(ac);
         insertClosest(s_workSnapshot.aircraft, kept, ac);
     }
 
@@ -590,7 +759,26 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
     WiFiClientSecure secureClient;
     WiFiClient* activeClient = nullptr;
 
+    uint32_t nowMsAttempt = millis();
+    bool anyReady = false;
+    for (int i = 0; i < chainLen; ++i) {
+        int slot = mirrorHealthSlot(chain[i].badge);
+        if (slot < 0 || static_cast<int32_t>(nowMsAttempt - s_feedCooldownUntilMs[slot]) >= 0) {
+            anyReady = true;
+            break;
+        }
+    }
+
     for (int attempt = 0; attempt < chainLen; ++attempt) {
+        if (WiFi.status() != WL_CONNECTED) {
+            setStatusOnly(NET_WIFI_ERROR, 0);
+            return 5;
+        }
+        int slot = mirrorHealthSlot(chain[attempt].badge);
+        if (anyReady && slot >= 0 && static_cast<int32_t>(millis() - s_feedCooldownUntilMs[slot]) < 0) {
+            continue;  // Skip cooling-down mirror straight to healthy feed!
+        }
+
         char url[CUSTOM_URL_MAX_LEN + 64];
         if (chain[attempt].isCustom) {
             strlcpy(url, chain[attempt].fmt, sizeof(url));
@@ -602,7 +790,7 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
 
         bool isHttps = (strncasecmp(url, "https://", 8) == 0);
         http.useHTTP10(true);
-        http.setConnectTimeout(6500);
+        http.setConnectTimeout(6000);
         http.setTimeout(8500);
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
@@ -630,12 +818,23 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
 
         if (httpCode == HTTP_CODE_OK) {
             allRateLimited = false;
+            if (slot >= 0) {
+                s_feedFailCount[slot] = 0;
+                s_feedCooldownUntilMs[slot] = 0;
+            }
             if (attempt > 0) {
                 Serial.printf("[adsb] Failover succeeded via %s\n", usedBadge);
             }
             break;
         }
 
+        if (slot >= 0) {
+            if (s_feedFailCount[slot] < 250) ++s_feedFailCount[slot];
+            if (s_feedFailCount[slot] >= FEED_FAIL_THRESH) {
+                s_feedCooldownUntilMs[slot] = millis() + FEED_COOLDOWN_MS;
+                Serial.printf("[adsb] %s tripped circuit breaker (5m cooldown)\n", usedBadge);
+            }
+        }
         if (httpCode != 429) allRateLimited = false;
         Serial.printf("[adsb] %s returned HTTP %d%s\n", usedBadge, httpCode,
                       (attempt + 1 < chainLen) ? " -> failing over..." : "");
@@ -652,6 +851,11 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
         Serial.printf("[adsb] All feeds failed (last HTTP %d)\n", httpCode);
         setStatusOnly(NET_HTTP_ERROR, static_cast<int16_t>(httpCode));
         return defaultWaitSec;
+    }
+
+    if (s_settingsEpoch != expectedEpoch) {
+        http.end();
+        return 0;
     }
 
     JsonDocument filter;
@@ -792,6 +996,7 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
             const char* emergStr = obj["emergency"].is<const char*>() ? obj["emergency"].as<const char*>() : "";
             ac.emergency = isEmergencyAircraft(ac.squawk, emergStr);
 
+            recordUniqueAndStats(ac);
             insertClosest(s_workSnapshot.aircraft, kept, ac);
         }
     }
@@ -872,6 +1077,26 @@ void fetchTask(void* /*param*/) {
             nextFetchMs = millis() + (waitSec * 1000UL);
         }
 
+        // Keyless live METAR lookup every 10 min for first 4-char ICAO airport marker
+        if (!s_paused && !localSettings.demoMode && WiFi.status() == WL_CONNECTED) {
+            char icao[6];
+            if (extractFirstIcao(localSettings.airportsStr, icao)) {
+                bool changed = (strcmp(icao, s_lastMetarStation) != 0);
+                if (changed || static_cast<int32_t>(millis() - s_nextMetarMs) >= 0) {
+                    strlcpy(s_lastMetarStation, icao, sizeof(s_lastMetarStation));
+                    s_inFetch = true;
+                    performMetarLookup(icao);
+                    s_inFetch = false;
+                    s_nextMetarMs = millis() + METAR_REFRESH_MS;
+                }
+            } else if (s_lastMetarStation[0] != '\0') {
+                s_lastMetarStation[0] = '\0';
+                MetarInfo empty;
+                memset(&empty, 0, sizeof(empty));
+                setSnapshotMetar(empty);
+            }
+        }
+
         uint32_t remainingMs = (static_cast<int32_t>(nextFetchMs - millis()) > 0)
                                    ? (nextFetchMs - millis())
                                    : 200UL;
@@ -889,6 +1114,8 @@ void start(const AppSettings& initialSettings) {
         s_mutex = xSemaphoreCreateMutex();
     }
     memset(&s_snapshot, 0, sizeof(s_snapshot));
+    memset(s_seenHexes, 0, sizeof(s_seenHexes));
+    memset(&s_sessionStats, 0, sizeof(s_sessionStats));
     s_snapshot.status = NET_IDLE;
     s_snapshot.closestAirborneIdx = -1;
     s_snapshot.wifiRssi = -127;

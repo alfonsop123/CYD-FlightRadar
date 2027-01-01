@@ -127,6 +127,10 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
 .detailBox a{color:var(--ac);text-decoration:none;font-weight:600;margin-right:10px;font-size:.78rem}
 .detailBox a:hover{text-decoration:underline}
 .wifiRow{display:flex;justify-content:space-between;align-items:center;padding:6px 8px;border-bottom:1px solid #163320;gap:6px}
+.metarBar{display:none;background:#08140c;border:1px solid var(--bd);border-radius:8px;padding:6px 10px;margin-bottom:8px;font-size:.82rem;align-items:center;gap:8px;flex-wrap:wrap}
+.metarBar.show{display:flex}
+.mcat{font-weight:700;padding:1px 7px;border-radius:99px;font-size:.73rem;color:#000;background:#39ff74}
+.recBar{display:flex;flex-wrap:wrap;gap:10px;font-size:.76rem;color:var(--mu);margin:0 0 8px}.recBar b{color:var(--tx)}
 </style>
 </head>
 <body>
@@ -158,6 +162,8 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
         <div class="kpi"><b id="kWtc">0</b><span>WATCHED</span></div>
         <div class="kpi"><b id="kCls">--</b><span>CLOSEST</span></div>
       </div>
+      <div class="metarBar" id="metarBar"></div>
+      <div class="recBar" id="recBar"></div>
       <div class="radarWrap">
         <canvas id="radarCanvas" width="320" height="320"></canvas>
         <div>
@@ -522,6 +528,13 @@ function drawRadar(){
   ctx.fillStyle=pal[2];ctx.font='11px monospace';ctx.textAlign='center';
   ctx.fillText('N',C,12);ctx.fillText('S',C,W-5);ctx.fillText('W',9,C+4);ctx.fillText('E',W-9,C+4);
   const radNm=Math.max(1,lastStatus.radiusNm||25),fmt=lastStatus.labelFormat||0;
+  // Range ring distance labels & subtle pulsing home beacon
+  const dUnit=lastStatus.units?'km':'nm',dMul=lastStatus.units?1.852:1;
+  ctx.fillStyle=pal[1];ctx.font='9px monospace';ctx.textAlign='left';
+  ctx.fillText(Math.round(radNm*0.5*dMul)+dUnit,C+4,C-R*0.5+9);
+  ctx.fillText(Math.round(radNm*dMul)+dUnit,C+4,C-R+10);
+  const pr=3+Math.sin(performance.now()*0.005)*1.5;
+  ctx.fillStyle=pal[2];ctx.beginPath();ctx.arc(C,C,pr,0,Math.PI*2);ctx.fill();
   // Draw added airport markers right on the browser radar canvas!
   const aptStr=(lastStatus.airportsStr||'').trim(),hLat=Number(lastStatus.homeLat||0),hLon=Number(lastStatus.homeLon||0);
   if(aptStr&&(Math.abs(hLat)>0.001||Math.abs(hLon)>0.001)){
@@ -541,7 +554,17 @@ function drawRadar(){
     const br=a.brg*Math.PI/180,px=C+Math.sin(br)*(Math.min(a.d,radNm)/radNm)*R,py=C-Math.cos(br)*(Math.min(a.d,radNm)/radNm)*R;
     a._px=px;a._py=py;const hr=a.hdg*Math.PI/180;ctx.save();ctx.translate(px,py);ctx.rotate(hr);
     ctx.fillStyle=a.emg?'#ff3333':altCol(a);ctx.beginPath();ctx.moveTo(0,-6);ctx.lineTo(-4,4);ctx.lineTo(4,4);ctx.closePath();ctx.fill();ctx.restore();
-    if(a.hex===selHex){ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.strokeRect(px-9,py-9,18,18);}
+    if(a.hex===selHex){
+      // Matching ATC dotted home-bearing line + dashed forward track projection
+      ctx.save();ctx.setLineDash([3,4]);ctx.strokeStyle=pal[1];ctx.lineWidth=1;
+      ctx.beginPath();ctx.moveTo(C,C);ctx.lineTo(px,py);ctx.stroke();
+      if(!a.gnd&&a.spd>20){
+        ctx.strokeStyle=pal[2];ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(px,py);
+        ctx.lineTo(px+Math.sin(hr)*46,py-Math.cos(hr)*46);ctx.stroke();
+      }
+      ctx.restore();
+      ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.strokeRect(px-9,py-9,18,18);
+    }
     ctx.fillStyle=a.hex===selHex?'#fff':altCol(a);ctx.textAlign='left';ctx.font='10px monospace';ctx.fillText(fmtLbl(a,fmt),px+7,py+3);
   });
   requestAnimationFrame(drawRadar);
@@ -555,11 +578,23 @@ async function loadStatus(){
   try{
     const s=await (await fetch('/api/status')).json();lastStatus=s;
     $('ver').textContent='v'+s.version+' '+s.variant;
-    $('stat').textContent=`Wi-Fi: ${s.ip} (${s.rssi} dBm) | Feed: ${s.activeFeed||'--'} | ${s.cpuMhz||240}MHz | ${s.fps.toFixed(1)}/${s.fpsCap||30} FPS | Heap ${Math.round(s.freeHeap/1024)} KB | SD ${s.sdMounted?'OK':'--'} | ${s.muted?'MUTED':'SND'} | OTA: ${s.otaStatus}`;
+    $('stat').textContent=`Wi-Fi: ${s.ip} (${s.rssi} dBm) | Feed: ${s.activeFeed||'--'} (${s.fetchMs||0}ms) | ${s.cpuMhz||240}MHz | ${s.fps.toFixed(1)}/${s.fpsCap||30} FPS | Heap ${Math.round(s.freeHeap/1024)} KB | SD ${s.sdMounted?'OK':'--'} | ${s.muted?'MUTED':'SND'} | OTA: ${s.otaStatus}`;
     $('muteBtn').textContent=s.muted?'Unmute Speaker':'Mute Speaker';$('acCnt').textContent=s.aircraftCount;
     const air=(s.aircraft||[]).filter(a=>!a.gnd);
     $('kTot').textContent=s.aircraftCount;$('kAir').textContent=air.length;$('kMil').textContent=s.milCount||0;$('kWtc').textContent=s.watchCount||0;
     $('kCls').textContent=air.length?(Math.min(...air.map(a=>a.d)).toFixed(1)+(s.units?'km':'nm')):'--';
+    const mb=$('metarBar');
+    if(s.metar&&s.metar.valid){
+      const mc={VFR:'#39ff74',MVFR:'#38bdf8',IFR:'#ff5555',LIFR:'#f472b6'}[s.metar.cat]||'#39ff74';
+      const altTxt=s.metar.altim>0?(s.metar.altim>500?(Math.round(s.metar.altim)+' hPa'):(s.metar.altim.toFixed(2)+' inHg')):'';
+      mb.innerHTML=`<span class="mcat" style="background:${mc}">${esc(s.metar.cat)}</span><b>METAR ${esc(s.metar.st)}</b><span>Wind ${esc(s.metar.wdir)}&deg; @ ${s.metar.wspd}kt</span>${s.metar.hasTemp?`<span>${s.metar.temp}&deg;C</span>`:''}${s.metar.vis?`<span>Vis ${esc(s.metar.vis)}</span>`:''}${altTxt?`<span>${altTxt}</span>`:''}`;
+      mb.classList.add('show');
+    }else mb.classList.remove('show');
+    const rb=$('recBar');
+    if(s.stats){
+      const st=s.stats;
+      rb.innerHTML=`<span>Session Unique: <b>${st.uniq||0}</b></span>${st.cCs?`<span>Closest: <b>${esc(st.cCs)} (${st.cNm.toFixed(1)}nm)</b></span>`:''}${st.hCs?`<span>Highest: <b>${esc(st.hCs)} (${st.hAlt}ft)</b></span>`:''}${st.fCs?`<span>Fastest: <b>${esc(st.fCs)} (${Math.round(st.fKt)}kt)</b></span>`:''}`;
+    }
     if(webAudioOn){
       (s.aircraft||[]).forEach(a=>{
         if((a.emg||(a.f||'').includes('W'))&&!seenAlertHex.has(a.hex)){
@@ -578,7 +613,14 @@ loadCfg();loadStatus();drawRadar();setInterval(loadStatus,3500);
 void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
                     float& currentFps, bool& quietActive, bool& tempMuted) {
     s_server.on("/", HTTP_GET, []() {
-        s_server.sendHeader("Cache-Control", "no-store");
+        static const char* ETAG = "\"v" APP_VERSION "\"";
+        if (s_server.hasHeader("If-None-Match") && s_server.header("If-None-Match") == ETAG) {
+            s_server.sendHeader("ETag", ETAG);
+            s_server.send(304, "text/plain", "");
+            return;
+        }
+        s_server.sendHeader("ETag", ETAG);
+        s_server.sendHeader("Cache-Control", "no-cache");
         s_server.send_P(200, "text/html", INDEX_HTML);
     });
 
@@ -920,7 +962,28 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         doc["homeLon"]       = settings.homeLon;
         doc["airportsStr"]   = settings.airportsStr;
         doc["activeFeed"]    = snapshot.activeFeed;
+        doc["fetchMs"]       = snapshot.fetchDurationMs;
         doc["theme"]         = settings.theme;
+        if (snapshot.metar.valid) {
+            JsonObject m = doc["metar"].to<JsonObject>();
+            m["valid"]   = true;
+            m["st"]      = snapshot.metar.station;
+            m["cat"]     = snapshot.metar.fltCat;
+            m["wdir"]    = snapshot.metar.windDir;
+            m["wspd"]    = snapshot.metar.windKt;
+            m["hasTemp"] = snapshot.metar.hasTemp;
+            m["temp"]    = snapshot.metar.tempC;
+            m["vis"]     = snapshot.metar.visib;
+            m["altim"]   = snapshot.metar.altim;
+        }
+        JsonObject st = doc["stats"].to<JsonObject>();
+        st["uniq"] = snapshot.stats.uniqueSeen;
+        st["cNm"]  = snapshot.stats.closestDistNm;
+        st["cCs"]  = snapshot.stats.closestCs;
+        st["hAlt"] = snapshot.stats.highestAltFt;
+        st["hCs"]  = snapshot.stats.highestCs;
+        st["fKt"]  = snapshot.stats.fastestKt;
+        st["fCs"]  = snapshot.stats.fastestCs;
         doc["units"]         = settings.units;
         doc["labelFormat"]   = settings.labelFormat;
         doc["aircraftCount"] = snapshot.count;
@@ -964,10 +1027,12 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
             o["f"] = flags;
         }
 
-        String out;
-        out.reserve(2048);
-        serializeJson(doc, out);
-        s_server.send(200, "application/json", out);
+        // Reusable static String buffer eliminates heap malloc/free churn on 3.5s polls
+        static String s_statusBuf;
+        s_statusBuf.remove(0);
+        if (s_statusBuf.length() == 0) s_statusBuf.reserve(3072);
+        serializeJson(doc, s_statusBuf);
+        s_server.send(200, "application/json", s_statusBuf);
     });
 
     s_server.on("/api/action", HTTP_POST, []() {
@@ -1069,6 +1134,8 @@ void start() {
             Serial.printf("[web] mDNS active: http://%s.local/\n", MDNS_HOSTNAME);
         }
     }
+    static const char* COLLECT_HDRS[] = {"If-None-Match"};
+    s_server.collectHeaders(COLLECT_HDRS, 1);
     s_server.begin();
     s_running = true;
     Serial.printf("[web] LAN dashboard ready: http://%s/\n", WiFi.localIP().toString().c_str());

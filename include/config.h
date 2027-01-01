@@ -6,7 +6,7 @@
 // Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "1.9.0"
+#define APP_VERSION         "2.0.0"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
 #define MDNS_HOSTNAME       "cyd-flightradar"
@@ -151,7 +151,8 @@
 #define ADSB_AIRPLANES_LIVE_FMT "https://api.airplanes.live/v2/point/%.4f/%.4f/%u"
 #define ADSB_LOL_URL_FMT        "https://api.adsb.lol/v2/lat/%.4f/lon/%.4f/dist/%u"
 #define ADSBDB_ROUTE_URL_FMT    "https://api.adsbdb.com/v0/callsign/%s"
-#define ADSBDB_AIRCRAFT_URL_FMT "https://api.adsbdb.com/v0/aircraft/%s"
+#define ADSBDB_AIRCRAFT_URL_FMT    "https://api.adsbdb.com/v0/aircraft/%s"
+#define AVIATION_WEATHER_METAR_FMT "https://aviationweather.gov/api/data/metar?ids=%s&format=json"
 
 // dbFlags bitmasks
 #define DBFLAG_MILITARY         0x01
@@ -404,6 +405,29 @@ struct RouteInfo {
     bool fetched;
 };
 
+struct MetarInfo {
+    char     station[6];
+    char     fltCat[6];    // VFR, MVFR, IFR, LIFR
+    char     windDir[5];   // "270" or "VRB"
+    char     visib[6];     // "10+", "6", "2.5"
+    int16_t  windKt;
+    int16_t  tempC;
+    float    altim;        // hPa (>500) or inHg
+    bool     hasTemp;
+    bool     valid;
+    uint32_t lastFetchMs;
+};
+
+struct SessionStats {
+    float    closestDistNm;
+    char     closestCs[10];
+    int32_t  highestAltFt;
+    char     highestCs[10];
+    float    fastestKt;
+    char     fastestCs[10];
+    uint32_t uniqueSeen;
+};
+
 struct RadarSnapshot {
     AircraftData aircraft[MAX_AIRCRAFT];
     uint32_t     seq;
@@ -421,4 +445,6 @@ struct RadarSnapshot {
     uint32_t     freeHeapBytes;
     char         activeFeed[6];
     RouteInfo    route;
+    MetarInfo    metar;
+    SessionStats stats;
 };

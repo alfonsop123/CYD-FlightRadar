@@ -109,6 +109,7 @@ private:
     int8_t    _lastRssi         = 0;
     NetStatus _lastStatus       = NET_IDLE;
     uint32_t  _lastUpdateStamp  = 0xFFFFFFFF;
+    uint32_t  _lastMetarStamp   = 0xFFFFFFFF;
     char      _lastLockedHex[8] = {0};
     char      _lastInfoKey[24]  = {0};
     bool      _lastProxActive   = false;
