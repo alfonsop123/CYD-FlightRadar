@@ -85,6 +85,11 @@ struct LangStrings {
     const char* tileSleep;
     const char* tileQuiet;
     const char* tileSdLog;
+    // Settings Page 3 tiles (Updates & Tools)
+    const char* tileOta;
+    const char* tileCheck;
+    const char* tileReboot;
+    const char* tileRestart;
 };
 
 inline const LangStrings& i18n(uint8_t lang) {
@@ -107,7 +112,8 @@ inline const LangStrings& i18n(uint8_t lang) {
             "ON", "OFF", "MUTED", "CANCEL / BACK",
             "Choose how to start:", "1. WI-FI HOTSPOT SETUP", "2. ON-DEVICE SETTINGS", "3. TRY DEMO MODE",
             "MORE >", "< BACK", "FPS CAP", "CPU CLK", "LABELS", "TRAILS",
-            "SMOOTH", "ROTATE", "AUTO-BL", "SLEEP", "QUIET", "SD LOG"
+            "SMOOTH", "ROTATE", "AUTO-BL", "SLEEP", "QUIET", "SD LOG",
+            "OTA UPDATE", "CHECK", "REBOOT", "RESTART"
         },
         // LANG_ES — Spanish
         {
@@ -127,7 +133,8 @@ inline const LangStrings& i18n(uint8_t lang) {
             "SI", "NO", "MUDO", "CANCELAR / VOLVER",
             "Elige como iniciar:", "1. CONFIG WI-FI AP", "2. AJUSTES PANTALLA", "3. MODO DEMO",
             "MAS >", "< VOLV", "FPS MAX", "CPU CLK", "ETIQUET", "ESTELAS",
-            "SUAVE", "ROTAR", "AUTO-BR", "REPOSO", "SILENC", "LOG SD"
+            "SUAVE", "ROTAR", "AUTO-BR", "REPOSO", "SILENC", "LOG SD",
+            "ACT. OTA", "BUSCAR", "REINIC.", "REINIC"
         },
         // LANG_FR — French
         {
@@ -147,7 +154,8 @@ inline const LangStrings& i18n(uint8_t lang) {
             "OUI", "NON", "MUET", "ANNULER / RETOUR",
             "Choisir le demarrage:", "1. HOTSPOT WI-FI", "2. REGLAGES ECRAN", "3. MODE DEMO",
             "PLUS >", "< RETR", "FPS MAX", "CPU CLK", "LABELS", "TRACES",
-            "FLUIDE", "ROTAT.", "AUTO-LU", "VEILLE", "CALME", "LOG SD"
+            "FLUIDE", "ROTAT.", "AUTO-LU", "VEILLE", "CALME", "LOG SD",
+            "MAJ OTA", "VERIF", "REDEMAR", "REBOOT"
         },
         // LANG_DE — German
         {
@@ -167,7 +175,8 @@ inline const LangStrings& i18n(uint8_t lang) {
             "AN", "AUS", "STUMM", "ABBRECHEN / ZURUCK",
             "Startoption wahlen:", "1. WLAN HOTSPOT", "2. GERATE-MENUE", "3. DEMO MODUS",
             "MEHR >", "< ZUR", "FPS MAX", "CPU CLK", "LABELS", "SPUREN",
-            "WEICH", "DREHEN", "AUTO-BL", "SCHLAF", "RUHE", "SD LOG"
+            "WEICH", "DREHEN", "AUTO-BL", "SCHLAF", "RUHE", "SD LOG",
+            "OTA UPDATE", "PRUFEN", "NEUST.", "NEUST."
         }
     };
     return TABLE[(lang < LANG_COUNT) ? lang : LANG_EN];

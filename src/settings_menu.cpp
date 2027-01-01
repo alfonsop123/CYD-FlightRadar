@@ -132,7 +132,7 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(pal.sweepLead, hdrBg);
     char hdrTitle[36];
-    snprintf(hdrTitle, sizeof(hdrTitle), "%s %u/2", L.settingsTitle, static_cast<unsigned>(s_page + 1));
+    snprintf(hdrTitle, sizeof(hdrTitle), "%s %u/3", L.settingsTitle, static_cast<unsigned>(s_page + 1));
     tft.drawString(hdrTitle, 8, 5, 2);
 
     tft.setTextDatum(TR_DATUM);
@@ -182,8 +182,8 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
         drawTile(tft, 0, 3, "PAGE 2", L.tileMore, pal.sweepLead, pal.sweepLead, tileBg);
         drawTile(tft, 1, 3, L.tileWifiAp, L.tileSetup, pal.proxRing, pal.proxRing, tileBg);
         drawTile(tft, 2, 3, L.tileReturn, L.radar, pal.sweepLead, pal.sweepLead, retBg);
-    } else {
-        // PAGE 2/2: Performance, Power, Alerts & Tools
+    } else if (s_page == 1) {
+        // PAGE 2/3: Performance, Power & Alerts
         char vBuf[16];
         snprintf(vBuf, sizeof(vBuf), "%u", settings.fpsCap);
         drawTile(tft, 0, 0, L.tileFps, vBuf, pal.sweepLead, pal.sweepLead, tileBg);
@@ -206,10 +206,23 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
         drawTile(tft, 2, 2, L.tileQuiet, settings.quietEnabled ? L.onTxt : L.offTxt,
                  settings.quietEnabled ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
 
-        drawTile(tft, 0, 3, L.tileSdLog, settings.sdLogEnabled ? L.onTxt : L.offTxt,
+        drawTile(tft, 0, 3, "PAGE 3", L.tileMore, pal.sweepLead, pal.sweepLead, tileBg);
+        drawTile(tft, 1, 3, L.tileSdLog, settings.sdLogEnabled ? L.onTxt : L.offTxt,
                  settings.sdLogEnabled ? pal.sweepLead : pal.gridOuter, textMain, tileBg);
-        drawTile(tft, 1, 3, L.tileTouch, L.tileCal, pal.proxRing, pal.gridLabel, tileBg);
         drawTile(tft, 2, 3, "PAGE 1", L.tileBack, pal.sweepLead, pal.sweepLead, retBg);
+    } else {
+        // PAGE 3/3: Firmware OTA Update & System Tools (no phone required!)
+        uint16_t otaBg = (settings.theme == THEME_NIGHT) ? 0x3000 : 0x2100;
+        drawTile(tft, 0, 0, L.tileOta, L.tileCheck, COL_WARN, COL_WARN, otaBg);
+        drawTile(tft, 1, 0, "VERSION", "v" APP_VERSION, pal.gridOuter, pal.gridLabel, tileBg);
+        drawTile(tft, 2, 0, L.tileTouch, L.tileCal, pal.proxRing, pal.gridLabel, tileBg);
+
+        drawTile(tft, 0, 1, L.tileWifiAp, L.tileSetup, pal.proxRing, pal.proxRing, tileBg);
+        drawTile(tft, 1, 1, L.tileReboot, L.tileRestart, COL_ERROR, COL_ERROR, tileBg);
+        drawTile(tft, 2, 1, L.tileReturn, L.radar, pal.sweepLead, pal.sweepLead, retBg);
+
+        drawTile(tft, 0, 3, "PAGE 2", L.tileBack, pal.sweepLead, pal.sweepLead, tileBg);
+        drawTile(tft, 2, 3, L.tileReturn, L.radar, pal.sweepLead, pal.sweepLead, retBg);
     }
 }
 
@@ -299,7 +312,7 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
             default:
                 return MENU_NONE;
         }
-    } else {
+    } else if (s_page == 1) {
         switch (idx) {
             case 0: // FPS CAP
                 if (settings.fpsCap <= 15)      settings.fpsCap = 24;
@@ -346,15 +359,41 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
                 settings.quietEnabled = !settings.quietEnabled;
                 draw(tft, settings, tempMuted);
                 return MENU_CHANGED_DISPLAY;
-            case 9: // SD LOGGING
+            case 9: // MORE -> Page 3/3 (OTA & Tools)
+                s_page = 2;
+                draw(tft, settings, tempMuted);
+                return MENU_NONE;
+            case 10: // SD LOGGING
                 settings.sdLogEnabled = !settings.sdLogEnabled;
                 draw(tft, settings, tempMuted);
                 return MENU_CHANGED_DISPLAY;
-            case 10: // TOUCH CAL
+            case 11: // BACK -> Page 1/3
+                s_page = 0;
+                draw(tft, settings, tempMuted);
+                return MENU_NONE;
+            default:
+                return MENU_NONE;
+        }
+    } else {
+        switch (idx) {
+            case 0: // CHECK GITHUB OTA UPDATE (no phone needed!)
+                s_page = 0;
+                return MENU_CHECK_OTA;
+            case 2: // TOUCH CAL
                 s_page = 0;
                 return MENU_CALIBRATE;
-            case 11: // BACK -> Page 1/2
+            case 3: // LAUNCH AP PORTAL
                 s_page = 0;
+                return MENU_LAUNCH_AP;
+            case 4: // REBOOT
+                s_page = 0;
+                return MENU_REBOOT;
+            case 5: // RETURN TO RADAR
+            case 11:
+                s_page = 0;
+                return MENU_CLOSE;
+            case 9: // BACK -> Page 2/3
+                s_page = 1;
                 draw(tft, settings, tempMuted);
                 return MENU_NONE;
             default:

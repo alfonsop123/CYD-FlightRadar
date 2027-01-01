@@ -511,6 +511,14 @@ void loop() {
                     case MENU_LAUNCH_AP:
                         reopenConfigPortal();
                         break;
+                    case MENU_CHECK_OTA:
+                        g_inSettingsMenu = false;
+                        runOtaFromGitHub();
+                        break;
+                    case MENU_REBOOT:
+                        delay(200);
+                        ESP.restart();
+                        break;
                     case MENU_CLOSE:
                         closeOnDeviceSettings();
                         break;

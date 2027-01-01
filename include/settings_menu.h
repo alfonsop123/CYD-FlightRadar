@@ -10,6 +10,8 @@ enum MenuAction : uint8_t {
     MENU_AUDIO_TEST,        // Audio enabled -> play quick confirm beep
     MENU_CALIBRATE,         // Launch 2-corner touch calibration wizard
     MENU_LAUNCH_AP,         // Start WiFiManager AP portal (CYD-FlightRadar-Setup)
+    MENU_CHECK_OTA,         // Check & install latest GitHub Release straight over Wi-Fi
+    MENU_REBOOT,            // Clean ESP.restart()
     MENU_CLOSE              // Return to live radar screen
 };
 
