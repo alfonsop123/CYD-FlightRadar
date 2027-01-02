@@ -381,4 +381,113 @@ bool fetchAirportInfo(const char* icaoCode, String& outName, MetarInfo& outMetar
     return true;
 }
 
+bool findNearbyCities(double homeLat, double homeLon,
+                      char* outCitiesStr, size_t outStrSize,
+                      String& outSummary, String& outError) {
+    outSummary = "";
+    outError = "";
+    if (outCitiesStr && outStrSize > 0) outCitiesStr[0] = '\0';
+    if (!std::isfinite(homeLat) || !std::isfinite(homeLon) ||
+        (fabs(homeLat) < 0.0001 && fabs(homeLon) < 0.0001)) {
+        outError = "Set Home Lat/Lon first";
+        return false;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        outError = "Wi-Fi offline";
+        return false;
+    }
+
+    PauseAdsbGuard guard;
+
+    char query[180];
+    snprintf(query, sizeof(query),
+             "[out:json][timeout:8];node[\"place\"~\"^(city|town)$\"](around:200000,%.4f,%.4f);out 18;",
+             homeLat, homeLon);
+    String body = "data=" + urlEncode(query);
+
+    struct FoundCity { char name[14]; double lat; double lon; float dist; };
+    FoundCity top[MAX_CITIES];
+    memset(top, 0, sizeof(top));
+    int foundCnt = 0;
+
+    const char* mirrors[2] = {
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter"
+    };
+
+    for (int m = 0; m < 2 && foundCnt == 0; ++m) {
+        WiFiClientSecure client;
+        client.setInsecure();
+        client.setTimeout(9);
+        HTTPClient http;
+        http.useHTTP10(true);
+        http.setConnectTimeout(5500);
+        http.setTimeout(9000);
+        http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
+        if (!http.begin(client, mirrors[m])) continue;
+        http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+        if (http.POST(body) == HTTP_CODE_OK) {
+            JsonDocument filter;
+            filter["elements"][0]["lat"]          = true;
+            filter["elements"][0]["lon"]          = true;
+            filter["elements"][0]["tags"]["name"] = true;
+            JsonDocument doc;
+            http.getStream().setTimeout(0);
+            if (!deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter))) {
+                for (JsonObject el : doc["elements"].as<JsonArray>()) {
+                    const char* rawName = el["tags"]["name"] | "";
+                    if (!rawName || rawName[0] == '\0') continue;
+                    double lat = el["lat"] | 0.0;
+                    double lon = el["lon"] | 0.0;
+                    float d = quickDistNm(homeLat, homeLon, lat, lon);
+                    if (d < 3.0f) continue;  // Skip exact home dot center
+                    char nm[14];
+                    size_t nl = 0;
+                    for (const char* p = rawName; *p && nl < 12; ++p) {
+                        char c = *p;
+                        if (c == ':' || c == ';' || c == ',') break;
+                        if (c >= 32 && c <= 126) nm[nl++] = c;
+                    }
+                    nm[nl] = '\0';
+                    if (nl == 0) continue;
+                    bool dup = false;
+                    for (int i = 0; i < foundCnt; ++i) {
+                        if (strcasecmp(top[i].name, nm) == 0) { dup = true; break; }
+                    }
+                    if (dup) continue;
+                    if (foundCnt < MAX_CITIES || d < top[MAX_CITIES - 1].dist) {
+                        int pos = (foundCnt < MAX_CITIES) ? foundCnt : (MAX_CITIES - 1);
+                        while (pos > 0 && d < top[pos - 1].dist) {
+                            if (pos < MAX_CITIES) top[pos] = top[pos - 1];
+                            --pos;
+                        }
+                        strlcpy(top[pos].name, nm, sizeof(top[pos].name));
+                        top[pos].lat = lat;
+                        top[pos].lon = lon;
+                        top[pos].dist = d;
+                        if (foundCnt < MAX_CITIES) ++foundCnt;
+                    }
+                }
+            }
+        }
+        http.end();
+    }
+
+    if (foundCnt == 0) {
+        outError = "No nearby cities returned";
+        return false;
+    }
+    String build, sum;
+    for (int i = 0; i < foundCnt; ++i) {
+        if (i > 0) { build += ';'; sum += ", "; }
+        char seg[40];
+        snprintf(seg, sizeof(seg), "%s:%.3f,%.3f", top[i].name, top[i].lat, top[i].lon);
+        build += seg;
+        sum += top[i].name;
+    }
+    if (outCitiesStr && outStrSize > 0) strlcpy(outCitiesStr, build.c_str(), outStrSize);
+    outSummary = sum;
+    return true;
+}
+
 } // namespace GeoService

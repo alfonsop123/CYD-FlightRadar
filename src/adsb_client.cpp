@@ -6,6 +6,7 @@
 #include <WiFiClientSecure.h>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <strings.h>
 
 #include "audio_alerts.h"
@@ -156,6 +157,121 @@ uint8_t           s_routeCacheNext = 0;
 // Per-feed circuit breaker state (0=FI2, 1=FI3, 2=APL, 3=LOL)
 uint8_t           s_feedFailCount[4]       = {0, 0, 0, 0};
 uint32_t          s_feedCooldownUntilMs[4] = {0, 0, 0, 0};
+
+// Last 10 notable flyovers ring buffer (RAM-only, works with NO microSD card!)
+FlyoverEntry      s_flyovers[MAX_FLYOVER_LOG];
+uint8_t           s_flyoverHead = 0;
+uint8_t           s_flyoverCnt  = 0;
+struct FlyCd { char hex[8]; uint32_t ms; };
+FlyCd             s_flyCd[12];
+uint8_t           s_flyCdNext = 0;
+FlyCd             s_whCd[12];
+uint8_t           s_whCdNext = 0;
+char              s_whPendingMsg[140] = {0};
+volatile bool     s_whPending = false;
+
+bool checkAndMarkCd(FlyCd* list, size_t sz, uint8_t& next, const char* hex, uint32_t nowMs, uint32_t cdMs) {
+    if (!hex || hex[0] == '\0') return false;
+    for (size_t i = 0; i < sz; ++i) {
+        if (list[i].hex[0] && strcmp(list[i].hex, hex) == 0) {
+            if ((nowMs - list[i].ms) < cdMs) return false;
+            list[i].ms = nowMs;
+            return true;
+        }
+    }
+    strlcpy(list[next].hex, hex, sizeof(list[0].hex));
+    list[next].ms = nowMs;
+    next = static_cast<uint8_t>((next + 1) % sz);
+    return true;
+}
+
+void computeCpa(AircraftData& ac) {
+    ac.cpaDistNm = ac.distanceNm;
+    ac.cpaEtaSec = 0;
+    if (ac.onGround || !ac.hasHeading || ac.speedKt < 20.0f) return;
+    float br = ac.bearingDeg * static_cast<float>(DEG_TO_RAD_D);
+    float hr = ac.headingDeg * static_cast<float>(DEG_TO_RAD_D);
+    // Aircraft position relative to home (nm) and velocity (nm/sec)
+    float px = ac.distanceNm * sinf(br);
+    float py = ac.distanceNm * cosf(br);
+    float vNmSec = ac.speedKt / 3600.0f;
+    float vx = vNmSec * sinf(hr);
+    float vy = vNmSec * cosf(hr);
+    float v2 = vx * vx + vy * vy;
+    if (v2 < 1e-8f) return;
+    float tSec = -(px * vx + py * vy) / v2;
+    if (tSec <= 0.0f || tSec > 3600.0f) return;
+    float cx = px + vx * tSec;
+    float cy = py + vy * tSec;
+    ac.cpaDistNm = sqrtf(cx * cx + cy * cy);
+    ac.cpaEtaSec = static_cast<uint16_t>(tSec + 0.5f);
+}
+
+void recordFlyoverIfNotable(const AircraftData& ac, const AppSettings& settings, uint32_t nowMs) {
+    const char* reason = nullptr;
+    if (ac.emergency)                                      reason = "EMG";
+    else if (ac.watched)                                   reason = "WTC";
+    else if (ac.dbFlags & DBFLAG_MILITARY)                 reason = "MIL";
+    else if (ac.dbFlags & DBFLAG_INTERESTING)              reason = "GOV";
+    else if (!ac.onGround && settings.proxAlertNm > 0 && ac.distanceNm <= static_cast<float>(settings.proxAlertNm)) reason = "PROX";
+    if (!reason) return;
+
+    if (checkAndMarkCd(s_flyCd, 12, s_flyCdNext, ac.hex, nowMs, 300000UL)) {
+        FlyoverEntry e;
+        memset(&e, 0, sizeof(e));
+        strlcpy(e.callsign, ac.callsign, sizeof(e.callsign));
+        strlcpy(e.type, ac.type, sizeof(e.type));
+        strlcpy(e.reason, reason, sizeof(e.reason));
+        e.altFt  = ac.altitudeFt;
+        e.distNm = ac.distanceNm;
+        struct tm ti;
+        if (getLocalTime(&ti, 0)) snprintf(e.timeStr, sizeof(e.timeStr), "%02d:%02d", ti.tm_hour, ti.tm_min);
+        else                      snprintf(e.timeStr, sizeof(e.timeStr), "+%lum", static_cast<unsigned long>(millis() / 60000UL));
+        s_flyovers[s_flyoverHead] = e;
+        s_flyoverHead = static_cast<uint8_t>((s_flyoverHead + 1) % MAX_FLYOVER_LOG);
+        if (s_flyoverCnt < MAX_FLYOVER_LOG) ++s_flyoverCnt;
+    }
+
+    // Queue lightweight webhook alert for EMG / WTC / MIL (10m per-hex cooldown)
+    if (settings.webhookUrl[0] != '\0' && (strcmp(reason, "EMG") == 0 || strcmp(reason, "WTC") == 0 || strcmp(reason, "MIL") == 0)) {
+        if (!s_whPending && checkAndMarkCd(s_whCd, 12, s_whCdNext, ac.hex, nowMs, 600000UL)) {
+            snprintf(s_whPendingMsg, sizeof(s_whPendingMsg),
+                     "[%s] %s (%s) %.1fnm %ldft sqk:%s",
+                     reason, ac.callsign, ac.type[0] ? ac.type : "UNK",
+                     ac.distanceNm, static_cast<long>(ac.altitudeFt), ac.squawk[0] ? ac.squawk : "----");
+            s_whPending = true;
+        }
+    }
+}
+
+void sendWebhookIfPending(const char* webhookUrl, const char* msg) {
+    if (!webhookUrl || webhookUrl[0] == '\0' || !msg || msg[0] == '\0' || WiFi.status() != WL_CONNECTED) return;
+    bool isHttps = (strncasecmp(webhookUrl, "https://", 8) == 0);
+    bool isDiscord = (strstr(webhookUrl, "discord.com/api/webhooks") != nullptr);
+
+    HTTPClient http;
+    WiFiClient plainClient;
+    WiFiClientSecure secureClient;
+    http.useHTTP10(true);
+    http.setConnectTimeout(4500);
+    http.setTimeout(5000);
+    http.setUserAgent(APP_NAME "/" APP_VERSION);
+
+    bool ok = false;
+    if (isHttps) { secureClient.setInsecure(); secureClient.setTimeout(5); ok = http.begin(secureClient, webhookUrl); }
+    else         { plainClient.setTimeout(5); ok = http.begin(plainClient, webhookUrl); }
+    if (!ok) return;
+
+    if (isDiscord) {
+        http.addHeader("Content-Type", "application/json");
+        String body = String("{\"content\":\"") + msg + "\"}";
+        http.POST(body);
+    } else {
+        http.addHeader("Content-Type", "text/plain");
+        http.POST(msg);
+    }
+    http.end();
+}
 
 // Compact RAM-only unique hex set & session records (zero Flash wear!)
 uint32_t          s_seenHexes[UNIQUE_HEX_SLOTS];
@@ -625,12 +741,14 @@ void generateDemoSnapshot(const AppSettings& settings, uint32_t expectedEpoch) {
         ac.onGround    = d.onGround;
         ac.hasHeading  = true;
         ac.approaching = isApproachingHome(brg, d.hdg, d.spdKt, true, d.onGround);
+        computeCpa(ac);
         ac.watched     = AudioAlerts::matchesWatchlist(ac, settings.watchlist);
         ac.emergency   = d.emergency;
 
         if (ac.dbFlags & DBFLAG_MILITARY) ++s_workSnapshot.milCount;
         if (ac.watched) ++s_workSnapshot.watchCount;
         recordUniqueAndStats(ac);
+        recordFlyoverIfNotable(ac, settings, nowMs);
         insertClosest(s_workSnapshot.aircraft, kept, ac);
     }
 
@@ -1051,6 +1169,7 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
         }
 
         ac.approaching = isApproachingHome(ac.bearingDeg, ac.headingDeg, ac.speedKt, ac.hasHeading, ac.onGround);
+        computeCpa(ac);
         ac.watched     = AudioAlerts::matchesWatchlist(ac, settings.watchlist);
         if (ac.watched) ++watchCnt;
 
@@ -1058,6 +1177,7 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
         ac.emergency = isEmergencyAircraft(ac.squawk, emergStr);
 
         recordUniqueAndStats(ac);
+        recordFlyoverIfNotable(ac, settings, millis());
         insertClosest(s_workSnapshot.aircraft, kept, ac);
     }
 
@@ -1147,6 +1267,16 @@ void fetchTask(void* /*param*/) {
             uint32_t waitSec = performFetch(localSettings, epoch);
             s_inFetch = false;
             nextFetchMs = millis() + (waitSec * 1000UL);
+        }
+
+        // Lightweight async webhook dispatch (Discord / ntfy / Home Assistant)
+        if (!s_paused && s_whPending && localSettings.webhookUrl[0] != '\0' && WiFi.status() == WL_CONNECTED) {
+            char msgCopy[sizeof(s_whPendingMsg)];
+            strlcpy(msgCopy, s_whPendingMsg, sizeof(msgCopy));
+            s_whPending = false;
+            s_inFetch = true;
+            sendWebhookIfPending(localSettings.webhookUrl, msgCopy);
+            s_inFetch = false;
         }
 
         // Keyless live METAR lookup every 10 min for first 4-char ICAO airport marker
@@ -1282,6 +1412,25 @@ void getSnapshot(RadarSnapshot& out) {
             out = s_snapshot;
         }
         xSemaphoreGive(s_mutex);
+    }
+}
+
+uint8_t getFlyoverLog(FlyoverEntry out[MAX_FLYOVER_LOG]) {
+    uint8_t cnt = s_flyoverCnt;
+    for (uint8_t i = 0; i < cnt; ++i) {
+        uint8_t idx = static_cast<uint8_t>((s_flyoverHead + MAX_FLYOVER_LOG - 1 - i) % MAX_FLYOVER_LOG);
+        out[i] = s_flyovers[idx];
+    }
+    return cnt;
+}
+
+void getFeedHealth(FeedHealth out[4]) {
+    static const char* BADGES[4] = {"FI", "FI3", "APL", "LOL"};
+    uint32_t now = millis();
+    for (int i = 0; i < 4; ++i) {
+        out[i].badge       = BADGES[i];
+        out[i].fails       = s_feedFailCount[i];
+        out[i].coolingDown = (static_cast<int32_t>(now - s_feedCooldownUntilMs[i]) < 0);
     }
 }
 

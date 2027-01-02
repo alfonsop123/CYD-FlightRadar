@@ -50,6 +50,10 @@ public:
     void clearSelection();
     void lockAircraft(const char* hex, const char* callsign, uint32_t nowMs) {
         if (!hex || hex[0] == '\0') return;
+        if (strcmp(_lockedHex, hex) != 0) {
+            _altHistCnt = 0;
+            _altHistStamp = 0;
+        }
         strlcpy(_lockedHex, hex, sizeof(_lockedHex));
         strlcpy(_lockedCallsign, callsign ? callsign : hex, sizeof(_lockedCallsign));
         _lockedLastSeenMs = nowMs;
@@ -63,6 +67,11 @@ public:
     const AirportMarker* selectedAirport() const {
         return (_selAptIdx >= 0 && _selAptIdx < static_cast<int>(MAX_AIRPORTS)) ? &_airports[_selAptIdx] : nullptr;
     }
+    uint8_t getLockedAltHistory(int32_t out[16]) const {
+        for (uint8_t i = 0; i < _altHistCnt; ++i) out[i] = _altHist[i];
+        return _altHistCnt;
+    }
+    uint32_t lastFrameRenderMs() const { return _lastRenderDurMs; }
 
     void drawSplash(const char* subtitle);
     void drawPortalScreen(const char* apSsid, const char* apIp, bool isFirstBoot);
@@ -92,7 +101,14 @@ private:
     float         _cosLut[360];
 
     AirportMarker _airports[MAX_AIRPORTS];
+    CityMarker    _cities[MAX_CITIES];
     int8_t        _selAptIdx = -1;
+    int32_t       _altHist[16] = {0};
+    uint8_t       _altHistCnt  = 0;
+    uint32_t      _altHistStamp = 0;
+    uint32_t      _lastRenderDurMs = 0;
+    uint8_t       _colorMode = COLOR_BY_ALT;
+    int16_t       _activeEmgIdx = -1;
     TrailTrack    _trails[MAX_AIRCRAFT];
     uint32_t      _lastTrailStamp = 0;
 
@@ -143,6 +159,7 @@ private:
     void initTrigLut();
     void loadPalette(uint8_t theme);
     void parseAirports(const AppSettings& settings);
+    void parseCities(const AppSettings& settings);
     void fastSinCos(float deg, float& s, float& c) const;
     bool matchesFilter(const AircraftData& ac, const AppSettings& settings) const;
 
@@ -161,7 +178,10 @@ private:
     void drawSweepFan();
     void drawRingsAndCrosshairs(const AppSettings& settings, bool proxActive,
                                 bool quietActive, bool blinkOn);
-    void drawAirports(const AppSettings& settings, float scale, struct LabelRect* usedLabels, uint8_t& usedCount);
+    void drawAirports(const RadarSnapshot& snapshot, const AppSettings& settings, float scale,
+                      struct LabelRect* usedLabels, uint8_t& usedCount);
+    void drawCities(const AppSettings& settings, float scale,
+                    struct LabelRect* usedLabels, uint8_t& usedCount);
     void drawTrails(const AppSettings& settings, float scale);
     void drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettings& settings,
                              uint32_t nowMs, float scale, bool blinkOn,

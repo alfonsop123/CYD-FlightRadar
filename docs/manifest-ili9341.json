@@ -1,7 +1,7 @@
 {
   "$schema": "https://esphome.github.io/esp-web-tools/manifest.schema.json",
   "name": "CYD-FlightRadar (ILI9341)",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "new_install_prompt_erase": false,
   "builds": [
     {

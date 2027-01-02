@@ -293,6 +293,40 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
       <label class="chk"><input id="quietMuteAudio" type="checkbox">Mute audio in quiet hours</label>
       <label class="chk"><input id="quietAutoDim" type="checkbox">Dim screen in quiet hours</label>
       <label class="chk"><input id="quietNightTheme" type="checkbox">Auto-switch to Night Red theme</label>
+      <label class="chk"><input id="nightClockMode" type="checkbox">Nightstand Big Clock + Weather during Quiet Hours</label>
+      <label style="margin-top:8px">Webhook Alerts (Discord / ntfy.sh / Home Assistant)</label>
+      <input id="webhookUrl" type="text" placeholder="https://ntfy.sh/your-topic or Discord webhook">
+      <span class="tip">Sends a phone/PC alert when an Emergency, Watchlist, or Military flight enters range (10m cooldown).</span>
+    </div>
+
+    <div class="card">
+      <h2>Nearby Cities &amp; Last 10 Flyovers</h2>
+      <div class="row" style="margin:0 0 6px">
+        <button type="button" onclick="findCities()">Auto-Find Nearby Cities (up to 6)</button>
+        <button type="button" class="sec" onclick="$('citiesStr').value='';$('cityRes').textContent='Cleared — tap Save.'">Clear</button>
+      </div>
+      <div id="cityRes" class="hint"></div>
+      <input id="citiesStr" type="text" placeholder="City:lat,lon;...">
+      <h2 style="margin-top:14px">Color Mode, Auto-Zoom &amp; LED</h2>
+      <div class="grid2">
+        <div><label>Marker Color Mode</label><select id="colorMode"><option value="0">Altitude (rainbow)</option><option value="1">Vertical Rate (climb/desc)</option><option value="2">Role (Mil/Watch/Heli/Jet)</option></select></div>
+        <div><label>RGB LED Mode</label><select id="ledMode"><option value="0">Off</option><option value="1">Alerts (EMG/Prox)</option><option value="2">Traffic Overhead Pulse</option></select></div>
+      </div>
+      <label class="chk"><input id="autoZoom" type="checkbox">Auto-Zoom Smart Range (expands when empty, zooms in when close)</label>
+    </div>
+
+    <div class="card">
+      <h2>Watchlist Quick-Alert Packs</h2>
+      <div class="chips">
+        <span class="chip" onclick="addPack('C17,C5M,KC10,KC46,A400,KC135')">+ Mil Transports</span>
+        <span class="chip" onclick="addPack('A388,B748,B744,A124')">+ Superheavies</span>
+        <span class="chip" onclick="addPack('EC35,EC45,B407,H60,A109,R44')">+ Helis/MedEvac</span>
+        <span class="chip" onclick="addPack('G650,GLF6,CL60,C56X,E55P')">+ Bizjets</span>
+      </div>
+      <h2 style="margin-top:14px">24-Hour Sky Traffic (this browser)</h2>
+      <div id="hrChart" style="display:flex;align-items:flex-end;gap:2px;height:52px;margin:6px 0 4px"></div>
+      <div id="histBox" class="hint" style="margin-top:8px">No notable flyovers yet.</div>
+      <div id="diagBox" class="hint" style="margin-top:4px"></div>
     </div>
   </section>
 
@@ -359,9 +393,9 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
 
 <script>
 const $=id=>document.getElementById(id);
-const numF=['homeLat','homeLon','radiusNm','pollIntervalSec','proxAlertNm','sourceMode','language','theme','units','rotation','fpsCap','cpuMhz','labelFormat','brightness','altFilter','minAltFt','maxAltFt','tzOffsetHours','quietStartHr','quietEndHr','sleepTimeoutMin'];
-const txtF=['customUrl','airportsStr','watchlist'];
-const chkF=['invertColors','autoBrightness','showTrails','smoothMotion','headingUp','routeLookup','demoMode','ledAlerts','audioEnabled','quietEnabled','quietMuteAudio','quietAutoDim','quietNightTheme','sleepOnlyQuiet','sdLogEnabled','invertTouchX','invertTouchY'];
+const numF=['homeLat','homeLon','radiusNm','pollIntervalSec','proxAlertNm','sourceMode','language','theme','units','rotation','fpsCap','cpuMhz','labelFormat','colorMode','ledMode','brightness','altFilter','minAltFt','maxAltFt','tzOffsetHours','quietStartHr','quietEndHr','sleepTimeoutMin'];
+const txtF=['customUrl','webhookUrl','airportsStr','citiesStr','watchlist'];
+const chkF=['invertColors','autoBrightness','showTrails','smoothMotion','headingUp','autoZoom','routeLookup','demoMode','ledAlerts','audioEnabled','quietEnabled','quietMuteAudio','quietAutoDim','quietNightTheme','nightClockMode','sleepOnlyQuiet','sdLogEnabled','invertTouchX','invertTouchY'];
 let lastStatus={aircraft:[],radiusNm:25,theme:0,units:0,labelFormat:0},selHex='',sweep=0,tblFlt='all',sortKey='d',sortAsc=true,webAudioOn=false,seenAlertHex=new Set();
 const themePal={0:['#093818','#1b8a3e','#39ff74'],1:['#3a2204','#a15c07','#ffb347'],2:['#082f49','#0284c7','#38bdf8'],3:['#1e293b','#475569','#94a3b8'],4:['#300707','#801515','#ef4444']};
 const uiCss={0:['#061009','#0c1b11','#1d4b2c','#39ff74'],1:['#120b02','#1e1305','#6b4108','#ffb347'],2:['#030d14','#081926','#0c4a6e','#38bdf8'],3:['#0b0f14','#121821','#334155','#94a3b8'],4:['#0f0202','#1b0505','#5c1111','#f87171']};
@@ -380,6 +414,24 @@ function exportCsv(){
   const u=URL.createObjectURL(new Blob([hdr+rows],{type:'text/csv'})),l=document.createElement('a');l.href=u;l.download='cyd-live-aircraft.csv';l.click();URL.revokeObjectURL(u);
 }
 function addWatch(tok){const c=$('watchlist').value.trim();const p=c?c.split(',').map(s=>s.trim().toUpperCase()):[];if(!p.includes(tok))p.push(tok);$('watchlist').value=p.join(',');toast('Added '+tok);}
+function addPack(csv){const c=$('watchlist').value.trim();const p=c?c.split(',').map(s=>s.trim().toUpperCase()):[];csv.split(',').forEach(t=>{if(!p.includes(t))p.push(t);});$('watchlist').value=p.join(',');toast('Added preset pack — tap Save!');}
+async function findCities(){
+  const lat=parseFloat($('homeLat').value),lon=parseFloat($('homeLon').value);
+  $('cityRes').textContent='Finding nearby cities...';
+  const r=await fetch(`/api/cities/nearest?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+  const d=await r.json();
+  if(!d.ok){$('cityRes').textContent=d.error||'No cities found.';return;}
+  $('citiesStr').value=d.citiesStr;lastStatus.citiesStr=d.citiesStr;
+  $('cityRes').textContent='Found: '+d.summary+' — tap Save!';
+}
+function updateHrChart(cnt){
+  try{
+    const k='cyd_hr_traffic',h=JSON.parse(localStorage.getItem(k)||'[]');while(h.length<24)h.push(0);
+    const hr=new Date().getHours();h[hr]=Math.max(h[hr]||0,cnt||0);localStorage.setItem(k,JSON.stringify(h));
+    const mx=Math.max(1,...h),el=$('hrChart');if(!el)return;
+    el.innerHTML=h.map((v,i)=>`<div title="${i}:00 — max ${v}" style="flex:1;height:${Math.max(4,Math.round(v/mx*48))}px;background:${i===hr?'var(--ac)':'var(--bd)'};border-radius:2px 2px 0 0"></div>`).join('');
+  }catch(e){}
+}
 async function findAddr(){
   const q=$('geoQ').value.trim();if(!q)return;$('geoRes').textContent='Searching...';
   const r=await fetch('/api/geocode?q='+encodeURIComponent(q));const d=await r.json();
@@ -450,7 +502,8 @@ function showSel(){
   const a=(lastStatus.aircraft||[]).find(x=>x.hex===selHex);if(!a)return;
   const adsbx=`https://globe.adsbexchange.com/?icao=${encodeURIComponent(a.hex)}`;
   const fr24=`https://www.flightradar24.com/${encodeURIComponent(a.cs)}`;
-  $('selCard').innerHTML=`<b style="color:${a.emg?'#ff4444':'#fff'};font-size:1.05rem">${esc(a.cs)}</b> <span class="pill">${esc(a.t||'--')}</span> <span class="pill">${esc(a.hex)}</span><div class="kv"><span>Reg: <b>${esc(a.reg||'--')}</b></span><span>Sqk: <b>${esc(a.sqk||'--')}</b></span><span>Alt: <b>${a.gnd?'GND':a.alt+' ft'}</b></span><span>Spd: <b>${Math.round(a.spd)} kt</b></span><span>Dist: <b>${a.d.toFixed(1)} nm</b></span><span>Brg: <b>${Math.round(a.brg)}&deg;</b></span><span>Hdg: <b>${Math.round(a.hdg)}&deg;</b></span><span>VS: <b>${a.vs} fpm</b></span><span>Lat: <b>${a.lat.toFixed(3)}</b></span><span>Lon: <b>${a.lon.toFixed(3)}</b></span></div><div style="margin-top:7px"><a href="${adsbx}" target="_blank" rel="noopener">ADSBexchange &nearr;</a><a href="${fr24}" target="_blank" rel="noopener">Flightradar24 &nearr;</a></div>`;
+  const cpaTxt=(a.cpaE>0)?`<span>CPA: <b>${a.cpaD.toFixed(1)}nm in ${Math.floor(a.cpaE/60)}m${String(a.cpaE%60).padStart(2,'0')}s</b></span>`:'';
+  $('selCard').innerHTML=`<b style="color:${a.emg?'#ff4444':'#fff'};font-size:1.05rem">${esc(a.cs)}</b> <span class="pill">${esc(a.t||'--')}</span> <span class="pill">${esc(a.hex)}</span><div class="kv"><span>Reg: <b>${esc(a.reg||'--')}</b></span><span>Sqk: <b>${esc(a.sqk||'--')}</b></span><span>Alt: <b>${a.gnd?'GND':a.alt+' ft'}</b></span><span>Spd: <b>${Math.round(a.spd)} kt</b></span><span>Dist: <b>${a.d.toFixed(1)} nm</b></span><span>Brg: <b>${Math.round(a.brg)}&deg;</b></span><span>Hdg: <b>${Math.round(a.hdg)}&deg;</b></span><span>VS: <b>${a.vs} fpm</b></span>${cpaTxt}<span>Lat: <b>${a.lat.toFixed(3)}</b></span><span>Lon: <b>${a.lon.toFixed(3)}</b></span></div><div style="margin-top:7px"><a href="${adsbx}" target="_blank" rel="noopener">ADSBexchange &nearr;</a><a href="${fr24}" target="_blank" rel="noopener">Flightradar24 &nearr;</a></div>`;
 }
 function renderAcTable(){
   const q=($('acSearch')?.value||'').trim().toUpperCase();
@@ -518,6 +571,17 @@ function drawRadar(){
       }
     });
   }
+  const cStr=(lastStatus.citiesStr||'').trim();
+  if(cStr&&(Math.abs(hLat)>0.001||Math.abs(hLon)>0.001)){
+    ctx.font='8px monospace';ctx.fillStyle='rgba(160,180,170,0.65)';ctx.textAlign='left';
+    cStr.split(/[;\n]/).slice(0,6).forEach(ent=>{
+      const m=ent.trim().match(/^([^:]+):([-\d.]+),([-\d.]+)/);if(!m)return;
+      const dLat=(parseFloat(m[2])-hLat)*Math.PI/180,dLon=(parseFloat(m[3])-hLon)*Math.PI/180,avg=(parseFloat(m[2])+hLat)*0.5*Math.PI/180;
+      const nNm=dLat*3440.065,eNm=dLon*Math.cos(avg)*3440.065;if(Math.hypot(eNm,nNm)>radNm)return;
+      const px=C+(eNm/radNm)*R,py=C-(nNm/radNm)*R;
+      ctx.beginPath();ctx.arc(px,py,1.5,0,Math.PI*2);ctx.fill();ctx.fillText(m[1],px+3,py+3);
+    });
+  }
   (lastStatus.aircraft||[]).forEach(a=>{
     const br=a.brg*Math.PI/180,px=C+Math.sin(br)*(Math.min(a.d,radNm)/radNm)*R,py=C-Math.cos(br)*(Math.min(a.d,radNm)/radNm)*R;
     a._px=px;a._py=py;const hr=a.hdg*Math.PI/180;ctx.save();ctx.translate(px,py);ctx.rotate(hr);
@@ -571,6 +635,13 @@ async function loadStatus(){
     if(s.stats){
       const st=s.stats;
       rb.innerHTML=`<span>Session Unique: <b>${st.uniq||0}</b></span>${st.cCs?`<span>Closest: <b>${esc(st.cCs)} (${st.cNm.toFixed(1)}nm)</b></span>`:''}${st.hCs?`<span>Highest: <b>${esc(st.hCs)} (${st.hAlt}ft)</b></span>`:''}${st.fCs?`<span>Fastest: <b>${esc(st.fCs)} (${Math.round(st.fKt)}kt)</b></span>`:''}`;
+    }
+    updateHrChart(s.aircraftCount||0);
+    if($('histBox')&&s.flyovers){
+      $('histBox').innerHTML=s.flyovers.length?'<b>Last Flyovers:</b> '+s.flyovers.map(f=>`${esc(f.t)} ${esc(f.r)} <b>${esc(f.cs)}</b> (${f.d.toFixed(1)}nm)`).join(' &bull; '):'No notable flyovers yet.';
+    }
+    if($('diagBox')&&s.feeds){
+      $('diagBox').textContent='Feed Health: '+s.feeds.map(f=>`${f.b}:${f.cd?'COOLDOWN':'OK'}`).join(' | ');
     }
     if(webAudioOn){
       (s.aircraft||[]).forEach(a=>{
@@ -672,6 +743,22 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         resp += "\",\"airports\":";
         resp += arrJson;
         resp += "}";
+        s_server.send(ok ? 200 : 502, "application/json", resp);
+    });
+
+    s_server.on("/api/cities/nearest", HTTP_GET, [&settings]() {
+        double hLat = s_server.hasArg("lat") ? strtod(s_server.arg("lat").c_str(), nullptr) : settings.homeLat;
+        double hLon = s_server.hasArg("lon") ? strtod(s_server.arg("lon").c_str(), nullptr) : settings.homeLon;
+        char cBuf[CITIES_STR_MAX_LEN];
+        String summary, err;
+        bool ok = GeoService::findNearbyCities(hLat, hLon, cBuf, sizeof(cBuf), summary, err);
+        JsonDocument out;
+        out["ok"]        = ok;
+        out["citiesStr"] = cBuf;
+        out["summary"]   = summary;
+        out["error"]     = err;
+        String resp;
+        serializeJson(out, resp);
         s_server.send(ok ? 200 : 502, "application/json", resp);
     });
 
@@ -777,9 +864,30 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
         doc["homeLat"]       = settings.homeLat;
         doc["homeLon"]       = settings.homeLon;
         doc["airportsStr"]   = settings.airportsStr;
+        doc["citiesStr"]     = settings.citiesStr;
         doc["activeFeed"]    = snapshot.activeFeed;
         doc["fetchMs"]       = snapshot.fetchDurationMs;
         doc["theme"]         = settings.theme;
+        {
+            FlyoverEntry fl[MAX_FLYOVER_LOG];
+            uint8_t fcnt = AdsbClient::getFlyoverLog(fl);
+            JsonArray farr = doc["flyovers"].to<JsonArray>();
+            for (uint8_t i = 0; i < fcnt && i < 6; ++i) {
+                JsonObject fo = farr.add<JsonObject>();
+                fo["t"] = fl[i].timeStr;
+                fo["r"] = fl[i].reason;
+                fo["cs"] = fl[i].callsign;
+                fo["d"] = fl[i].distNm;
+            }
+            FeedHealth fh[4];
+            AdsbClient::getFeedHealth(fh);
+            JsonArray hArr = doc["feeds"].to<JsonArray>();
+            for (int i = 0; i < 4; ++i) {
+                JsonObject ho = hArr.add<JsonObject>();
+                ho["b"] = fh[i].badge;
+                ho["cd"] = fh[i].coolingDown;
+            }
+        }
         if (snapshot.metar.valid) {
             JsonObject m = doc["metar"].to<JsonObject>();
             m["valid"]   = true;
@@ -829,6 +937,8 @@ void registerRoutes(AppSettings& settings, const RadarSnapshot& snapshot,
             o["emg"] = ac.emergency;
             o["spd"] = ac.speedKt;
             o["hdg"] = ac.headingDeg;
+            o["cpaD"] = ac.cpaDistNm;
+            o["cpaE"] = ac.cpaEtaSec;
             o["lat"] = ac.lat;
             o["lon"] = ac.lon;
 

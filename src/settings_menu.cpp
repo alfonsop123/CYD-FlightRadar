@@ -214,28 +214,27 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
         drawTile(tft, 0, 0, L.tileFps, vBuf, pal.sweepLead, pal.sweepLead, tileBg, titleDim);
         snprintf(vBuf, sizeof(vBuf), "%uMHz", settings.cpuMhz);
         drawTile(tft, 1, 0, L.tileCpu, vBuf, pal.sweepLead, textMain, tileBg, titleDim);
-        drawTile(tft, 2, 0, L.tileLabels, shortLabelFmt(settings.labelFormat), pal.gridOuter, pal.proxRing, tileBg, titleDim);
+        const char* cLbl = (settings.colorMode == COLOR_BY_VRATE) ? "V-SPD" : (settings.colorMode == COLOR_BY_ROLE) ? "ROLE" : "ALT";
+        drawTile(tft, 2, 0, "COLORS", cLbl, pal.gridOuter, pal.proxRing, tileBg, titleDim);
 
         drawTile(tft, 0, 1, L.tileTrails, settings.showTrails ? L.onTxt : L.offTxt,
                  settings.showTrails ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
-        drawTile(tft, 1, 1, L.tileSmooth, settings.smoothMotion ? L.onTxt : L.offTxt,
-                 settings.smoothMotion ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
-        drawTile(tft, 2, 1, L.tileRotate, settings.rotation == ROT_LANDSCAPE_LEFT ? "USB-L" : "USB-R",
-                 pal.gridOuter, textMain, tileBg, titleDim);
+        drawTile(tft, 1, 1, "AUTO-ZM", settings.autoZoom ? L.onTxt : L.offTxt,
+                 settings.autoZoom ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
+        drawTile(tft, 2, 1, L.tileLabels, shortLabelFmt(settings.labelFormat), pal.gridOuter, pal.proxRing, tileBg, titleDim);
 
         drawTile(tft, 0, 2, L.tileAutoBl, settings.autoBrightness ? L.onTxt : L.offTxt,
                  settings.autoBrightness ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
         if (settings.sleepTimeoutMin == 0) strlcpy(vBuf, L.offTxt, sizeof(vBuf));
         else snprintf(vBuf, sizeof(vBuf), "%um", settings.sleepTimeoutMin);
         drawTile(tft, 1, 2, L.tileSleep, vBuf, pal.gridOuter, textMain, tileBg, titleDim);
-        drawTile(tft, 2, 2, "ROUTES", settings.routeLookup ? L.onTxt : L.offTxt,
-                 settings.routeLookup ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
+        drawTile(tft, 2, 2, "HISTORY", "LAST 10", pal.proxRing, pal.proxRing, tileBg, titleDim);
 
         drawTile(tft, 0, 3, "PAGE 3", L.tileMore, pal.sweepLead, pal.sweepLead, tileBg, titleDim);
         drawTile(tft, 1, 3, "LIVE LIST", "FLIGHTS", pal.proxRing, pal.proxRing, tileBg, titleDim);
         drawTile(tft, 2, 3, "PAGE 1", L.tileBack, pal.sweepLead, pal.sweepLead, retBg, titleDim);
     } else if (s_page == 2) {
-        // PAGE 3/5: Location, Airports & Feed (100% standalone!)
+        // PAGE 3/5: Location, Airports, Cities & Feed (100% standalone!)
         drawTile(tft, 0, 0, "ADDRESS", "SEARCH", pal.sweepLead, pal.sweepLead, tileBg, titleDim);
         snprintf(vBuf, sizeof(vBuf), "%.2f", settings.homeLat);
         drawTile(tft, 1, 0, "HOME LAT", vBuf, pal.gridOuter, textMain, tileBg, titleDim);
@@ -243,8 +242,7 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
         drawTile(tft, 2, 0, "HOME LON", vBuf, pal.gridOuter, textMain, tileBg, titleDim);
 
         drawTile(tft, 0, 1, "AIRPORTS", "FIND 8", pal.proxRing, pal.proxRing, tileBg, titleDim);
-        drawTile(tft, 1, 1, "AIRPORTS", settings.airportsStr[0] ? "CLEAR" : "NONE", pal.gridOuter,
-                 settings.airportsStr[0] ? COL_WARN : titleDim, tileBg, titleDim);
+        drawTile(tft, 1, 1, "CITIES", "FIND 6", pal.gridOuter, pal.sweepLead, tileBg, titleDim);
         snprintf(vBuf, sizeof(vBuf), "%unm", settings.radiusNm);
         drawTile(tft, 2, 1, "RANGE", vBuf, pal.sweepLead, textMain, tileBg, titleDim);
 
@@ -259,16 +257,15 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
         drawTile(tft, 1, 3, "PROX RAD", vBuf, pal.gridOuter, pal.proxRing, tileBg, titleDim);
         drawTile(tft, 2, 3, "PAGE 2", L.tileBack, pal.sweepLead, pal.sweepLead, retBg, titleDim);
     } else if (s_page == 3) {
-        // PAGE 4/5: Alerts, Watchlist & Quiet Hours
-        drawTile(tft, 0, 0, "LED ALRT", settings.ledAlerts ? L.onTxt : L.offTxt,
-                 settings.ledAlerts ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
+        // PAGE 4/5: Alerts, Webhook, Watchlist & Quiet Hours
+        const char* lm = (settings.ledMode == LED_MODE_OFF) ? "OFF" : (settings.ledMode == LED_MODE_TRAFFIC) ? "PULSE" : "ALERT";
+        drawTile(tft, 0, 0, "LED MODE", lm, pal.sweepLead, textMain, tileBg, titleDim);
         drawTile(tft, 1, 0, "EMG ALRT", (settings.alertMask & ALERT_EMERGENCY) ? L.onTxt : L.offTxt,
                  (settings.alertMask & ALERT_EMERGENCY) ? COL_ERROR : pal.gridOuter, textMain, tileBg, titleDim);
         drawTile(tft, 2, 0, "MIL ALRT", (settings.alertMask & ALERT_MILITARY) ? L.onTxt : L.offTxt,
                  (settings.alertMask & ALERT_MILITARY) ? pal.proxRing : pal.gridOuter, textMain, tileBg, titleDim);
 
-        drawTile(tft, 0, 1, "GOV ALRT", (settings.alertMask & ALERT_GOVERNMENT) ? L.onTxt : L.offTxt,
-                 (settings.alertMask & ALERT_GOVERNMENT) ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
+        drawTile(tft, 0, 1, "WEBHOOK", settings.webhookUrl[0] ? "EDIT" : "SET URL", pal.gridOuter, textMain, tileBg, titleDim);
         drawTile(tft, 1, 1, "HELI", (settings.alertMask & ALERT_HELICOPTER) ? L.onTxt : L.offTxt,
                  (settings.alertMask & ALERT_HELICOPTER) ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
         drawTile(tft, 2, 1, "PROX", (settings.alertMask & ALERT_PROXIMITY) ? L.onTxt : L.offTxt,
@@ -285,10 +282,10 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
         drawTile(tft, 1, 3, "TZ UTC", vBuf, pal.gridOuter, textMain, tileBg, titleDim);
         drawTile(tft, 2, 3, "PAGE 3", L.tileBack, pal.sweepLead, pal.sweepLead, retBg, titleDim);
     } else {
-        // PAGE 5/5: Wi-Fi, OTA Update, Quiet Schedule & System
+        // PAGE 5/5: Wi-Fi, OTA Update, Diagnostics & System
         drawTile(tft, 0, 0, "WI-FI", "JOIN NET", pal.sweepLead, pal.sweepLead, tileBg, titleDim);
         drawTile(tft, 1, 0, L.tileOta, L.tileCheck, COL_WARN, COL_WARN, otaBg, titleDim);
-        drawTile(tft, 2, 0, "VERSION", "v" APP_VERSION, pal.gridOuter, pal.gridLabel, tileBg, titleDim);
+        drawTile(tft, 2, 0, "BENCH", "DIAG", pal.sweepLead, pal.proxRing, tileBg, titleDim);
 
         drawTile(tft, 0, 1, L.tileSdLog, settings.sdLogEnabled ? L.onTxt : L.offTxt,
                  settings.sdLogEnabled ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
@@ -297,8 +294,8 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
         snprintf(vBuf, sizeof(vBuf), "%02u:00", settings.quietEndHr);
         drawTile(tft, 2, 1, "Q-END", vBuf, pal.gridOuter, textMain, tileBg, titleDim);
 
-        drawTile(tft, 0, 2, "Q-MUTE", settings.quietMuteAudio ? L.onTxt : L.offTxt,
-                 settings.quietMuteAudio ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
+        drawTile(tft, 0, 2, "N-CLOCK", settings.nightClockMode ? L.onTxt : L.offTxt,
+                 settings.nightClockMode ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
         drawTile(tft, 1, 2, "Q-NVG", settings.quietNightTheme ? L.onTxt : L.offTxt,
                  settings.quietNightTheme ? pal.sweepLead : pal.gridOuter, textMain, tileBg, titleDim);
         drawTile(tft, 2, 2, L.tileTouch, L.tileCal, pal.proxRing, pal.gridLabel, tileBg, titleDim);
@@ -374,10 +371,10 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
                 else if (settings.cpuMhz <= 160) settings.cpuMhz = 240;
                 else settings.cpuMhz = 80;
                 draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
-            case 2: settings.labelFormat = static_cast<uint8_t>((settings.labelFormat + 1) % LBL_FORMAT_COUNT); draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
+            case 2: settings.colorMode = static_cast<uint8_t>((settings.colorMode + 1) % COLOR_MODE_CNT); draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 3: settings.showTrails = !settings.showTrails; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
-            case 4: settings.smoothMotion = !settings.smoothMotion; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
-            case 5: settings.rotation = (settings.rotation == ROT_LANDSCAPE_LEFT) ? ROT_LANDSCAPE_RIGHT : ROT_LANDSCAPE_LEFT; tft.setRotation(settings.rotation); draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
+            case 4: settings.autoZoom = !settings.autoZoom; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
+            case 5: settings.labelFormat = static_cast<uint8_t>((settings.labelFormat + 1) % LBL_FORMAT_COUNT); draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 6: settings.autoBrightness = !settings.autoBrightness; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 7:
                 if (settings.sleepTimeoutMin == 0) settings.sleepTimeoutMin = 5;
@@ -385,7 +382,7 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
                 else if (settings.sleepTimeoutMin <= 15) settings.sleepTimeoutMin = 30;
                 else settings.sleepTimeoutMin = 0;
                 draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
-            case 8: settings.routeLookup = !settings.routeLookup; draw(tft, settings, tempMuted); return MENU_CHANGED_FEED;
+            case 8: return MENU_SHOW_HISTORY;
             case 9: s_page = 2; draw(tft, settings, tempMuted); return MENU_NONE;
             case 10: return MENU_BROWSE_FLIGHTS;
             case 11: s_page = 0; draw(tft, settings, tempMuted); return MENU_NONE;
@@ -396,7 +393,7 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
             case 1: return MENU_EDIT_LAT;
             case 2: return MENU_EDIT_LON;
             case 3: return MENU_FIND_AIRPORTS;
-            case 4: settings.airportsStr[0] = '\0'; draw(tft, settings, tempMuted); return MENU_CHANGED_FEED;
+            case 4: return MENU_FIND_CITIES;
             case 5: settings.radiusNm = SettingsStore::nextRadiusNm(settings.radiusNm); draw(tft, settings, tempMuted); return MENU_CHANGED_FEED;
             case 6:
                 if (settings.sourceMode == SOURCE_ADSB_FI) settings.sourceMode = SOURCE_AIRPLANES_LIVE;
@@ -412,10 +409,10 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
         }
     } else if (s_page == 3) {
         switch (idx) {
-            case 0: settings.ledAlerts = !settings.ledAlerts; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
+            case 0: settings.ledMode = static_cast<uint8_t>((settings.ledMode + 1) % LED_MODE_COUNT); settings.ledAlerts = (settings.ledMode != LED_MODE_OFF); draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 1: settings.alertMask ^= ALERT_EMERGENCY; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 2: settings.alertMask ^= ALERT_MILITARY; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
-            case 3: settings.alertMask ^= ALERT_GOVERNMENT; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
+            case 3: return MENU_EDIT_WEBHOOK;
             case 4: settings.alertMask ^= ALERT_HELICOPTER; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 5: settings.alertMask ^= ALERT_PROXIMITY; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 6: settings.alertMask ^= ALERT_WATCHLIST; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
@@ -431,10 +428,11 @@ MenuAction handleTap(int16_t sx, int16_t sy, AppSettings& settings, bool& tempMu
         switch (idx) {
             case 0: return MENU_JOIN_WIFI;
             case 1: s_page = 0; return MENU_CHECK_OTA;
+            case 2: return MENU_SHOW_DIAG;
             case 3: settings.sdLogEnabled = !settings.sdLogEnabled; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 4: settings.quietStartHr = static_cast<uint8_t>((settings.quietStartHr + 1) % 24); draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 5: settings.quietEndHr = static_cast<uint8_t>((settings.quietEndHr + 1) % 24); draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
-            case 6: settings.quietMuteAudio = !settings.quietMuteAudio; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
+            case 6: settings.nightClockMode = !settings.nightClockMode; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 7: settings.quietNightTheme = !settings.quietNightTheme; settings.quietAutoDim = settings.quietNightTheme; draw(tft, settings, tempMuted); return MENU_CHANGED_DISPLAY;
             case 8: s_page = 0; return MENU_CALIBRATE;
             case 9: s_page = 0; return MENU_LAUNCH_AP;

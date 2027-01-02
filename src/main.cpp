@@ -44,6 +44,9 @@ bool     g_lastQuietActive = false;
 bool     g_tempMuted       = false;
 bool     g_screenSleeping  = false;
 bool     g_inSettingsMenu  = false;
+bool     g_inNightClock    = false;
+uint32_t g_lastNightClkMs  = 0;
+uint32_t g_lastAutoZoomMs  = 0;
 uint32_t g_menuOpenedMs    = 0;
 
 uint32_t frameIntervalMs() {
@@ -156,13 +159,20 @@ void updateBacklight(bool quietActive, uint32_t nowMs) {
 }
 
 void updateAlertLed(const RadarSnapshot& snap, bool quietActive, uint32_t nowMs) {
-    if (!g_settings.ledAlerts || (quietActive && g_settings.quietAutoDim)) {
+    if (g_settings.ledMode == LED_MODE_OFF || !g_settings.ledAlerts || (quietActive && g_settings.quietAutoDim)) {
         setRgbLed(false, false, false);
         return;
     }
     if (snap.anyEmergency) {
         bool flash = ((nowMs / 250UL) % 2UL) == 0UL;
         setRgbLed(flash, false, false);
+        return;
+    }
+    if (g_settings.ledMode == LED_MODE_TRAFFIC) {
+        // Subtle green pulse when traffic is overhead (faster with more planes)
+        uint32_t period = (snap.count > 10) ? 900UL : 1800UL;
+        bool on = (snap.count > 0) && ((nowMs % period) < 120UL);
+        setRgbLed(false, on, false);
         return;
     }
     bool proxActive = (g_settings.proxAlertNm > 0 &&
@@ -175,6 +185,161 @@ void updateAlertLed(const RadarSnapshot& snap, bool quietActive, uint32_t nowMs)
         return;
     }
     setRgbLed(false, false, false);
+}
+
+void drawNightClock(const RadarSnapshot& snap, uint32_t nowMs) {
+    if ((nowMs - g_lastNightClkMs) < 5000UL && g_lastNightClkMs != 0) return;
+    g_lastNightClkMs = nowMs;
+
+    g_tft.fillScreen(COL_BLACK);
+    struct tm ti;
+    char tBuf[12] = "--:--";
+    char dBuf[24] = "Quiet Hours Clock";
+    if (getLocalTime(&ti, 0)) {
+        snprintf(tBuf, sizeof(tBuf), "%02d:%02d", ti.tm_hour, ti.tm_min);
+        strftime(dBuf, sizeof(dBuf), "%a %b %d", &ti);
+    }
+    g_tft.setTextDatum(MC_DATUM);
+    g_tft.setTextColor(0xC000, COL_BLACK);
+    g_tft.drawString(tBuf, SCREEN_W / 2, 92, 4);
+    g_tft.setTextColor(0x8000, COL_BLACK);
+    g_tft.drawString(dBuf, SCREEN_W / 2, 128, 2);
+
+    if (snap.metar.valid) {
+        char mBuf[40];
+        snprintf(mBuf, sizeof(mBuf), "%s %s  %dC  %dkt",
+                 snap.metar.station, snap.metar.fltCat,
+                 static_cast<int>(snap.metar.tempC), static_cast<int>(snap.metar.windKt));
+        g_tft.setTextColor(0xA000, COL_BLACK);
+        g_tft.drawString(mBuf, SCREEN_W / 2, 162, 2);
+    }
+    char cBuf[24];
+    snprintf(cBuf, sizeof(cBuf), "%u planes overhead", snap.count);
+    g_tft.setTextColor(0x6000, COL_BLACK);
+    g_tft.drawString(cBuf, SCREEN_W / 2, 198, 1);
+    g_tft.drawString("Tap to resume radar", SCREEN_W / 2, 220, 1);
+}
+
+void maintainAutoZoom(uint32_t nowMs) {
+    if (!g_settings.autoZoom || g_settings.demoMode || g_inSettingsMenu) return;
+    if ((nowMs - g_lastAutoZoomMs) < 60000UL) return;
+    if (g_snapshot.status != NET_OK) return;
+
+    uint16_t cur = g_settings.radiusNm;
+    uint16_t target = cur;
+    if (g_snapshot.count == 0) {
+        if (cur < 25) target = 25;
+        else if (cur < 50) target = 50;
+    } else if (g_snapshot.closestAirborneIdx >= 0 &&
+               g_snapshot.closestAirborneIdx < static_cast<int16_t>(g_snapshot.count)) {
+        float d = g_snapshot.aircraft[g_snapshot.closestAirborneIdx].distanceNm;
+        if (d < 8.0f && cur > 10) target = 10;
+        else if (d < 20.0f && cur > 25) target = 25;
+    }
+    if (target != cur) {
+        g_lastAutoZoomMs = nowMs;
+        g_settings.radiusNm = target;
+        AdsbClient::updateSettings(g_settings, true);
+        char msg[24];
+        snprintf(msg, sizeof(msg), "AUTO-ZM %unm", target);
+        g_ui.showToast(msg, nowMs);
+    }
+}
+
+void showFlyoverHistoryScreen() {
+    const ThemePalette pal = themePaletteFor(g_settings.theme);
+    FlyoverEntry log[MAX_FLYOVER_LOG];
+    uint8_t cnt = AdsbClient::getFlyoverLog(log);
+
+    g_tft.fillScreen(COL_BLACK);
+    g_tft.setTextDatum(TL_DATUM);
+    g_tft.setTextColor(pal.sweepLead, COL_BLACK);
+    char hdr[32];
+    snprintf(hdr, sizeof(hdr), "LAST %u FLYOVERS", cnt);
+    g_tft.drawString(hdr, 10, 6, 2);
+
+    if (cnt == 0) {
+        g_tft.setTextDatum(MC_DATUM);
+        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+        g_tft.drawString("No notable flyovers yet", SCREEN_W / 2, 118, 2);
+    } else {
+        for (uint8_t i = 0; i < cnt && i < 10; ++i) {
+            int16_t y = 28 + i * 19;
+            uint16_t c = strcmp(log[i].reason, "EMG") == 0 ? COL_EMERGENCY
+                       : strcmp(log[i].reason, "WTC") == 0 ? COL_WATCHED
+                       : strcmp(log[i].reason, "MIL") == 0 ? COL_MILITARY
+                                                            : COL_WHITE;
+            char row[56];
+            snprintf(row, sizeof(row), "%s %-4s %-8s %-4s %.1fnm %ldk",
+                     log[i].timeStr, log[i].reason, log[i].callsign,
+                     log[i].type[0] ? log[i].type : "--",
+                     log[i].distNm, static_cast<long>((log[i].altFt + 500) / 1000));
+            g_tft.setTextColor(c, COL_BLACK);
+            g_tft.drawString(row, 8, y, 1);
+        }
+    }
+    g_tft.setTextDatum(BC_DATUM);
+    g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+    g_tft.drawString("Tap anywhere to return", SCREEN_W / 2, SCREEN_H - 8, 1);
+    uint32_t opened = millis();
+    int16_t rx = 0, ry = 0;
+    while ((millis() - opened) < 20000UL) {
+        if ((millis() - opened) > 350UL && TouchManager::pollEvent(rx, ry) == TOUCH_TAP) break;
+        delay(15);
+    }
+}
+
+void showDiagnosticsScreen() {
+    const ThemePalette pal = themePaletteFor(g_settings.theme);
+    FeedHealth fh[4];
+    AdsbClient::getFeedHealth(fh);
+
+    g_tft.fillScreen(COL_BLACK);
+    g_tft.drawRoundRect(8, 8, SCREEN_W - 16, SCREEN_H - 16, 8, pal.gridOuter);
+    g_tft.setTextDatum(TC_DATUM);
+    g_tft.setTextColor(pal.sweepLead, COL_BLACK);
+    g_tft.drawString("DIAGNOSTICS & BENCH", SCREEN_W / 2, 16, 2);
+    g_tft.drawFastHLine(20, 38, SCREEN_W - 40, COL_BORDER);
+
+    g_tft.setTextDatum(TL_DATUM);
+    g_tft.setTextColor(COL_WHITE, COL_BLACK);
+    char ln[52];
+    snprintf(ln, sizeof(ln), "Version: v%s (%s)", APP_VERSION, CYD_VARIANT_NAME);
+    g_tft.drawString(ln, 20, 48, 2);
+    snprintf(ln, sizeof(ln), "CPU: %u MHz   FPS: %.1f / %u", g_settings.cpuMhz, g_currentFps, g_settings.fpsCap);
+    g_tft.drawString(ln, 20, 70, 2);
+    snprintf(ln, sizeof(ln), "Frame Render: %lu ms", static_cast<unsigned long>(g_ui.lastFrameRenderMs()));
+    g_tft.drawString(ln, 20, 92, 2);
+    snprintf(ln, sizeof(ln), "Heap: %u KB free (min %u KB)",
+             static_cast<unsigned>(ESP.getFreeHeap() / 1024U),
+             static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U));
+    g_tft.drawString(ln, 20, 114, 2);
+    snprintf(ln, sizeof(ln), "Wi-Fi: %d dBm  Fetch: %lu ms",
+             g_snapshot.wifiRssi, static_cast<unsigned long>(g_snapshot.fetchDurationMs));
+    g_tft.drawString(ln, 20, 136, 2);
+    snprintf(ln, sizeof(ln), "Unique Seen: %lu  SD: %s",
+             static_cast<unsigned long>(g_snapshot.stats.uniqueSeen),
+             SdLogger::isMounted() ? "MOUNTED" : "OFF");
+    g_tft.drawString(ln, 20, 158, 2);
+
+    char fLine[56];
+    snprintf(fLine, sizeof(fLine), "Feeds: %s:%s %s:%s %s:%s %s:%s",
+             fh[0].badge, fh[0].coolingDown ? "CD" : "OK",
+             fh[1].badge, fh[1].coolingDown ? "CD" : "OK",
+             fh[2].badge, fh[2].coolingDown ? "CD" : "OK",
+             fh[3].badge, fh[3].coolingDown ? "CD" : "OK");
+    g_tft.setTextColor(pal.gridLabel, COL_BLACK);
+    g_tft.drawString(fLine, 20, 184, 1);
+
+    g_tft.setTextDatum(BC_DATUM);
+    g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+    g_tft.drawString("Tap anywhere to return", SCREEN_W / 2, SCREEN_H - 14, 1);
+    uint32_t opened = millis();
+    int16_t rx = 0, ry = 0;
+    while ((millis() - opened) < 20000UL) {
+        if ((millis() - opened) > 350UL && TouchManager::pollEvent(rx, ry) == TOUCH_TAP) break;
+        delay(15);
+    }
 }
 
 uint8_t  g_wifiRetryIdx    = 0;
@@ -481,6 +646,13 @@ void loop() {
     int16_t tx = 0, ty = 0;
     TouchEvent ev = TouchManager::pollEvent(tx, ty);
     if (ev != TOUCH_NONE) {
+        if (g_inNightClock) {
+            g_inNightClock = false;
+            g_lastNightClkMs = 0;
+            g_lastActivityMs = nowMs;
+            g_ui.drawStaticFrame(g_settings, g_tempMuted);
+            return;
+        }
         if (g_screenSleeping) {
             wakeScreen(nowMs);
             return;  // Consume wake tap so no button triggers accidentally
@@ -593,6 +765,45 @@ void loop() {
                         g_menuOpenedMs = millis();
                         break;
                     }
+                    case MENU_FIND_CITIES: {
+                        TouchInput::showBusyScreen(g_tft, g_settings, "FINDING CITIES", "Querying Overpass...");
+                        char newCities[CITIES_STR_MAX_LEN];
+                        String summary, err;
+                        if (GeoService::findNearbyCities(g_settings.homeLat, g_settings.homeLon,
+                                                         newCities, sizeof(newCities), summary, err)) {
+                            strlcpy(g_settings.citiesStr, newCities, sizeof(g_settings.citiesStr));
+                            SettingsStore::save(g_settings);
+                            applyTouchAndDisplay();
+                            TouchInput::showBusyScreen(g_tft, g_settings, "CITIES ADDED!", summary.c_str());
+                        } else {
+                            TouchInput::showBusyScreen(g_tft, g_settings, "CITY ERROR", err.c_str(), COL_WARN);
+                        }
+                        delay(1400);
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_EDIT_WEBHOOK: {
+                        char buf[WEBHOOK_URL_MAX_LEN];
+                        if (TouchInput::editText(g_tft, g_settings, "WEBHOOK (NTFY/DISCORD/HA)", g_settings.webhookUrl, buf, sizeof(buf))) {
+                            strlcpy(g_settings.webhookUrl, buf, sizeof(g_settings.webhookUrl));
+                            SettingsStore::save(g_settings);
+                            AdsbClient::updateSettings(g_settings, false);
+                        }
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    }
+                    case MENU_SHOW_HISTORY:
+                        showFlyoverHistoryScreen();
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
+                    case MENU_SHOW_DIAG:
+                        showDiagnosticsScreen();
+                        SettingsMenu::draw(g_tft, g_settings, g_tempMuted);
+                        g_menuOpenedMs = millis();
+                        break;
                     case MENU_EDIT_WATCHLIST: {
                         char buf[WATCHLIST_MAX_LEN];
                         if (TouchInput::editText(g_tft, g_settings, "WATCHLIST (COMMA SEP)", g_settings.watchlist, buf, sizeof(buf))) {
@@ -889,12 +1100,40 @@ void loop() {
                         g_tft.setTextColor(COL_WHITE, COL_BLACK); g_tft.drawString(b, 174, 160, 2);
 
                         g_tft.drawFastHLine(20, 186, SCREEN_W - 40, COL_BORDER);
-                        snprintf(b, sizeof(b), "ICAO: %s   Pos: %.4f, %.4f", ac->hex, ac->lat, ac->lon);
+                        snprintf(b, sizeof(b), "ICAO: %s  Pos: %.3f,%.3f", ac->hex, ac->lat, ac->lon);
+                        if (ac->approaching && ac->cpaEtaSec > 0) {
+                            char cpaB[24];
+                            snprintf(cpaB, sizeof(cpaB), " CPA %.1f/%um",
+                                     ac->cpaDistNm, ac->cpaEtaSec / 60);
+                            strlcat(b, cpaB, sizeof(b));
+                        }
                         g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
-                        g_tft.drawString(b, 20, 194, 1);
+                        g_tft.drawString(b, 20, 192, 1);
+
+                        // Mini Altitude Sparkline Graph (last 16 samples!)
+                        int32_t ah[16];
+                        uint8_t acnt = g_ui.getLockedAltHistory(ah);
+                        if (acnt >= 2) {
+                            int32_t minA = ah[0], maxA = ah[0];
+                            for (uint8_t k = 1; k < acnt; ++k) {
+                                if (ah[k] < minA) minA = ah[k];
+                                if (ah[k] > maxA) maxA = ah[k];
+                            }
+                            if (maxA - minA < 500) maxA = minA + 500;
+                            int16_t gx = 20, gy = 203, gw = SCREEN_W - 40, gh = 20;
+                            g_tft.drawRect(gx, gy, gw, gh, COL_BORDER);
+                            for (uint8_t k = 1; k < acnt; ++k) {
+                                int16_t x1 = gx + ((k - 1) * (gw - 2)) / (acnt - 1);
+                                int16_t x2 = gx + (k * (gw - 2)) / (acnt - 1);
+                                int16_t y1 = gy + gh - 2 - ((ah[k - 1] - minA) * (gh - 4)) / (maxA - minA);
+                                int16_t y2 = gy + gh - 2 - ((ah[k] - minA) * (gh - 4)) / (maxA - minA);
+                                g_tft.drawLine(x1, y1, x2, y2, pal.sweepLead);
+                            }
+                        }
 
                         g_tft.setTextDatum(BC_DATUM);
-                        g_tft.drawString("Tap anywhere to return to radar", SCREEN_W / 2, SCREEN_H - 12, 1);
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                        g_tft.drawString("Tap anywhere to return to radar", SCREEN_W / 2, SCREEN_H - 4, 1);
 
                         uint32_t opened = millis();
                         int16_t rx = 0, ry = 0;
@@ -974,9 +1213,20 @@ void loop() {
 
     updateBacklight(quietActive, nowMs);
     updateAlertLed(g_snapshot, quietActive, nowMs);
+    maintainAutoZoom(nowMs);
+
+    // Optional Nightstand / Clock Mode during Quiet Hours
+    if (quietActive && g_settings.nightClockMode && !g_inSettingsMenu && !g_screenSleeping) {
+        g_inNightClock = true;
+        drawNightClock(g_snapshot, nowMs);
+    } else if (g_inNightClock && (!quietActive || !g_settings.nightClockMode)) {
+        g_inNightClock = false;
+        g_lastNightClkMs = 0;
+        g_ui.drawStaticFrame(g_settings, g_tempMuted);
+    }
 
     uint32_t intervalMs = frameIntervalMs();
-    if (!g_screenSleeping && !g_inSettingsMenu && (nowMs - g_lastRenderMs) >= intervalMs) {
+    if (!g_screenSleeping && !g_inSettingsMenu && !g_inNightClock && (nowMs - g_lastRenderMs) >= intervalMs) {
         g_lastRenderMs = nowMs;
         g_ui.render(g_snapshot, g_settings, quietActive, g_tempMuted, SdLogger::isMounted(), nowMs);
         ++g_framesInWindow;

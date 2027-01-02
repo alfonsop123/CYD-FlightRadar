@@ -21,4 +21,9 @@ bool findNearestAirports(double homeLat, double homeLon,
 // Fetches live airport full name + weather (METAR) for any 4-char ICAO airport via NOAA AviationWeather.
 bool fetchAirportInfo(const char* icaoCode, String& outName, MetarInfo& outMetar);
 
+// Fetches up to MAX_CITIES nearby cities/towns for background radar orientation overlay.
+bool findNearbyCities(double homeLat, double homeLon,
+                      char* outCitiesStr, size_t outStrSize,
+                      String& outSummary, String& outError);
+
 } // namespace GeoService

@@ -6,7 +6,7 @@
 // Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "2.3.0"
+#define APP_VERSION         "2.4.0"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
 #define MDNS_HOSTNAME       "cyd-flightradar"
@@ -134,12 +134,16 @@
 #define DEFAULT_FPS_CAP         30
 #define MAX_AIRCRAFT            64
 #define MAX_AIRPORTS            8
+#define MAX_CITIES              6
+#define MAX_FLYOVER_LOG         10
 #define MAX_SAVED_WIFI          3
 #define TRAIL_POINTS            8
 #define DEAD_RECKON_MAX_SEC     30.0f
 #define CUSTOM_URL_MAX_LEN      192
+#define WEBHOOK_URL_MAX_LEN     160
 #define WATCHLIST_MAX_LEN       128
 #define AIRPORTS_STR_MAX_LEN    256
+#define CITIES_STR_MAX_LEN      180
 
 #define NM_TO_KM                1.852f
 #define KT_TO_KMH               1.852f
@@ -318,12 +322,51 @@ enum NetStatus : uint8_t {
     NET_RATE_LIMITED
 };
 
+// Color-by modes for aircraft markers
+enum ColorMode : uint8_t {
+    COLOR_BY_ALT   = 0,  // Rainbow altitude bands (default)
+    COLOR_BY_VRATE = 1,  // Climbing green / level cyan / descending orange
+    COLOR_BY_ROLE  = 2,  // Military / Watch / Heli / Heavy / Jet / Light
+    COLOR_MODE_CNT = 3
+};
+
+// Onboard RGB LED modes
+enum LedMode : uint8_t {
+    LED_MODE_OFF      = 0,
+    LED_MODE_ALERTS   = 1,  // Emergency red / prox yellow (default)
+    LED_MODE_TRAFFIC  = 2,  // Subtle pulse indicating nearby traffic
+    LED_MODE_COUNT    = 3
+};
+
+struct CityMarker {
+    char  name[14];
+    float eastNm;
+    float northNm;
+    bool  valid;
+};
+
+struct FlyoverEntry {
+    char     callsign[10];
+    char     type[6];
+    char     reason[6];   // EMG, WTC, MIL, GOV, PROX
+    char     timeStr[8];  // HH:MM or up+Xm
+    int32_t  altFt;
+    float    distNm;
+};
+
+struct FeedHealth {
+    const char* badge;
+    uint8_t     fails;
+    bool        coolingDown;
+};
+
 struct AppSettings {
     double   homeLat;
     double   homeLon;
     uint16_t radiusNm;
     uint8_t  sourceMode;
     char     customUrl[CUSTOM_URL_MAX_LEN];
+    char     webhookUrl[WEBHOOK_URL_MAX_LEN];
     bool     invertColors;
     uint8_t  rotation;
     uint8_t  units;
@@ -333,6 +376,7 @@ struct AppSettings {
     uint16_t cpuMhz;           // 80, 160, or 240 MHz
     uint8_t  labelFormat;      // LabelFormat enum
     uint8_t  detailMask;       // DTL_* bitmask for locked sidebar card
+    uint8_t  colorMode;        // ColorMode enum
     uint8_t  theme;
     uint8_t  altFilter;
     int32_t  minAltFt;
@@ -340,11 +384,13 @@ struct AppSettings {
     bool     showTrails;
     bool     smoothMotion;
     bool     headingUp;        // Rotate radar so locked aircraft track points UP
+    bool     autoZoom;         // Smart dynamic radius zoom when skies empty/busy
     bool     routeLookup;
     uint16_t proxAlertNm;
     bool     autoBrightness;
     uint8_t  brightness;
     bool     ledAlerts;
+    uint8_t  ledMode;          // LedMode enum
     bool     audioEnabled;
     uint8_t  alertMask;
     char     watchlist[WATCHLIST_MAX_LEN];
@@ -355,9 +401,11 @@ struct AppSettings {
     bool     quietMuteAudio;
     bool     quietAutoDim;
     bool     quietNightTheme;
+    bool     nightClockMode;   // Dim big clock + weather during Quiet Hours
     uint16_t sleepTimeoutMin;  // 0 = always on; otherwise backlight off after N min idle
     bool     sleepOnlyQuiet;   // Only auto-sleep screen during Quiet Hours
     char     airportsStr[AIRPORTS_STR_MAX_LEN];
+    char     citiesStr[CITIES_STR_MAX_LEN];
     bool     sdLogEnabled;
     int16_t  tsMinX;
     int16_t  tsMaxX;
@@ -389,6 +437,8 @@ struct AircraftData {
     bool     onGround;
     bool     hasHeading;
     bool     approaching;
+    float    cpaDistNm;      // Closest Point of Approach distance (nm)
+    uint16_t cpaEtaSec;      // Estimated seconds to CPA (0 if moving away)
     bool     watched;
     bool     emergency;
 };

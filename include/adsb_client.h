@@ -28,4 +28,10 @@ bool isBusy();
 // Copies the latest thread-safe aircraft snapshot into `out`.
 void getSnapshot(RadarSnapshot& out);
 
+// Copies the RAM ring buffer of the last MAX_FLYOVER_LOG notable flyovers (newest first).
+uint8_t getFlyoverLog(FlyoverEntry out[MAX_FLYOVER_LOG]);
+
+// Returns per-feed circuit breaker health for diagnostics (4 slots: FI, FI3, APL, LOL).
+void getFeedHealth(FeedHealth out[4]);
+
 } // namespace AdsbClient

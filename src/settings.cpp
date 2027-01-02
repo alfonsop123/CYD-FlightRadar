@@ -39,6 +39,7 @@ void setDefaults(AppSettings& s) {
     s.radiusNm        = DEFAULT_RADIUS_NM;
     s.sourceMode      = SOURCE_ADSB_FI;
     s.customUrl[0]    = '\0';
+    s.webhookUrl[0]   = '\0';
     s.invertColors    = (CYD_DEFAULT_INVERT != 0);
     s.rotation        = ROT_LANDSCAPE_RIGHT;
     s.units           = UNIT_NM;
@@ -48,6 +49,7 @@ void setDefaults(AppSettings& s) {
     s.cpuMhz          = 240;  // 100% default clock speed
     s.labelFormat     = LBL_CALLSIGN;
     s.detailMask      = DTL_DEFAULT_MASK;
+    s.colorMode       = COLOR_BY_ALT;
     s.theme           = THEME_GREEN;
     s.altFilter       = FILTER_ALL;
     s.minAltFt        = DEFAULT_ALT_MIN_FT;
@@ -55,11 +57,13 @@ void setDefaults(AppSettings& s) {
     s.showTrails      = true;
     s.smoothMotion    = true;
     s.headingUp       = false;
+    s.autoZoom        = false;
     s.routeLookup     = true;
     s.proxAlertNm     = DEFAULT_PROX_ALERT_NM;
     s.autoBrightness  = false;
     s.brightness      = BL_DEFAULT_DUTY;
     s.ledAlerts       = true;
+    s.ledMode         = LED_MODE_ALERTS;
     s.audioEnabled    = false;
     s.alertMask       = ALERT_EMERGENCY | ALERT_WATCHLIST | ALERT_MILITARY | ALERT_PROXIMITY;
     s.watchlist[0]    = '\0';
@@ -70,9 +74,11 @@ void setDefaults(AppSettings& s) {
     s.quietMuteAudio  = true;
     s.quietAutoDim    = true;
     s.quietNightTheme = true;
+    s.nightClockMode  = false;
     s.sleepTimeoutMin = 0;
     s.sleepOnlyQuiet  = false;
     s.airportsStr[0]  = '\0';
+    s.citiesStr[0]    = '\0';
     s.sdLogEnabled    = false;
     s.tsMinX          = TS_MINX;
     s.tsMaxX          = TS_MAXX;
@@ -101,6 +107,7 @@ void load(AppSettings& s) {
     s.sourceMode = (src <= SOURCE_AIRPLANES_LIVE) ? src : SOURCE_ADSB_FI;
 
     strlcpy(s.customUrl, prefs.getString("url", "").c_str(), sizeof(s.customUrl));
+    strlcpy(s.webhookUrl, prefs.getString("whurl", "").c_str(), sizeof(s.webhookUrl));
     s.invertColors = prefs.getBool("invert", CYD_DEFAULT_INVERT != 0);
 
     uint8_t rot = prefs.getUChar("rot", ROT_LANDSCAPE_RIGHT);
@@ -118,6 +125,7 @@ void load(AppSettings& s) {
     uint8_t lblFmt    = prefs.getUChar("lblfmt", LBL_CALLSIGN);
     s.labelFormat     = (lblFmt < LBL_FORMAT_COUNT) ? lblFmt : LBL_CALLSIGN;
     s.detailMask      = prefs.getUChar("dtlmask", DTL_DEFAULT_MASK);
+    s.colorMode       = prefs.getUChar("colmode", COLOR_BY_ALT) % COLOR_MODE_CNT;
 
     uint8_t theme = prefs.getUChar("theme", THEME_GREEN);
     s.theme = (theme < THEME_COUNT) ? theme : THEME_GREEN;
@@ -132,6 +140,7 @@ void load(AppSettings& s) {
     s.showTrails   = prefs.getBool("trails", true);
     s.smoothMotion = prefs.getBool("smooth", true);
     s.headingUp    = prefs.getBool("hdgup", false);
+    s.autoZoom     = prefs.getBool("azoom", false);
     s.routeLookup  = prefs.getBool("route", true);
 
     s.proxAlertNm    = constrain(prefs.getUShort("prox", DEFAULT_PROX_ALERT_NM), 0, 100);
@@ -139,6 +148,7 @@ void load(AppSettings& s) {
     s.brightness     = constrain(prefs.getUChar("bright", BL_DEFAULT_DUTY), BL_MIN_DUTY, BL_MAX_DUTY);
 
     s.ledAlerts   = prefs.getBool("led", true);
+    s.ledMode     = prefs.getUChar("ledmode", LED_MODE_ALERTS) % LED_MODE_COUNT;
     s.audioEnabled = prefs.getBool("audio", false);
     s.alertMask    = prefs.getUChar("amask", ALERT_EMERGENCY | ALERT_WATCHLIST | ALERT_MILITARY | ALERT_PROXIMITY);
     strlcpy(s.watchlist, prefs.getString("watch", "").c_str(), sizeof(s.watchlist));
@@ -150,10 +160,12 @@ void load(AppSettings& s) {
     s.quietMuteAudio  = prefs.getBool("qmute", true);
     s.quietAutoDim    = prefs.getBool("qdim", true);
     s.quietNightTheme = prefs.getBool("qnight", true);
+    s.nightClockMode  = prefs.getBool("nclk", false);
     s.sleepTimeoutMin = constrain(prefs.getUShort("sleep", 0), 0, 240);
     s.sleepOnlyQuiet  = prefs.getBool("sleepq", false);
 
     strlcpy(s.airportsStr, prefs.getString("apts", "").c_str(), sizeof(s.airportsStr));
+    strlcpy(s.citiesStr, prefs.getString("cities", "").c_str(), sizeof(s.citiesStr));
     s.sdLogEnabled = prefs.getBool("sdlog", false);
 
     s.tsMinX       = static_cast<int16_t>(prefs.getShort("tsminx", TS_MINX));
@@ -179,6 +191,7 @@ void save(const AppSettings& s) {
     prefs.putUShort("radius", s.radiusNm);
     prefs.putUChar("src", s.sourceMode);
     prefs.putString("url", s.customUrl);
+    prefs.putString("whurl", s.webhookUrl);
     prefs.putBool("invert", s.invertColors);
     prefs.putUChar("rot", s.rotation);
     prefs.putUChar("units", s.units);
@@ -188,6 +201,7 @@ void save(const AppSettings& s) {
     prefs.putUShort("cpu", s.cpuMhz);
     prefs.putUChar("lblfmt", s.labelFormat);
     prefs.putUChar("dtlmask", s.detailMask);
+    prefs.putUChar("colmode", s.colorMode);
     prefs.putUChar("theme", s.theme);
     prefs.putUChar("filter", s.altFilter);
     prefs.putInt("minalt", s.minAltFt);
@@ -195,11 +209,13 @@ void save(const AppSettings& s) {
     prefs.putBool("trails", s.showTrails);
     prefs.putBool("smooth", s.smoothMotion);
     prefs.putBool("hdgup", s.headingUp);
+    prefs.putBool("azoom", s.autoZoom);
     prefs.putBool("route", s.routeLookup);
     prefs.putUShort("prox", s.proxAlertNm);
     prefs.putBool("autobl", s.autoBrightness);
     prefs.putUChar("bright", s.brightness);
     prefs.putBool("led", s.ledAlerts);
+    prefs.putUChar("ledmode", s.ledMode);
     prefs.putBool("audio", s.audioEnabled);
     prefs.putUChar("amask", s.alertMask);
     prefs.putString("watch", s.watchlist);
@@ -210,9 +226,11 @@ void save(const AppSettings& s) {
     prefs.putBool("qmute", s.quietMuteAudio);
     prefs.putBool("qdim", s.quietAutoDim);
     prefs.putBool("qnight", s.quietNightTheme);
+    prefs.putBool("nclk", s.nightClockMode);
     prefs.putUShort("sleep", s.sleepTimeoutMin);
     prefs.putBool("sleepq", s.sleepOnlyQuiet);
     prefs.putString("apts", s.airportsStr);
+    prefs.putString("cities", s.citiesStr);
     prefs.putBool("sdlog", s.sdLogEnabled);
     prefs.putShort("tsminx", s.tsMinX);
     prefs.putShort("tsmaxx", s.tsMaxX);
@@ -257,6 +275,7 @@ String toJson(const AppSettings& s) {
     doc["radiusNm"]        = s.radiusNm;
     doc["sourceMode"]      = s.sourceMode;
     doc["customUrl"]       = s.customUrl;
+    doc["webhookUrl"]      = s.webhookUrl;
     doc["invertColors"]    = s.invertColors;
     doc["rotation"]        = s.rotation;
     doc["units"]           = s.units;
@@ -266,6 +285,7 @@ String toJson(const AppSettings& s) {
     doc["cpuMhz"]          = s.cpuMhz;
     doc["labelFormat"]     = s.labelFormat;
     doc["detailMask"]      = s.detailMask;
+    doc["colorMode"]       = s.colorMode;
     doc["theme"]           = s.theme;
     doc["altFilter"]       = s.altFilter;
     doc["minAltFt"]        = s.minAltFt;
@@ -273,11 +293,13 @@ String toJson(const AppSettings& s) {
     doc["showTrails"]      = s.showTrails;
     doc["smoothMotion"]    = s.smoothMotion;
     doc["headingUp"]       = s.headingUp;
+    doc["autoZoom"]        = s.autoZoom;
     doc["routeLookup"]     = s.routeLookup;
     doc["proxAlertNm"]     = s.proxAlertNm;
     doc["autoBrightness"]  = s.autoBrightness;
     doc["brightness"]      = s.brightness;
     doc["ledAlerts"]       = s.ledAlerts;
+    doc["ledMode"]         = s.ledMode;
     doc["audioEnabled"]    = s.audioEnabled;
     doc["alertMask"]       = s.alertMask;
     doc["watchlist"]       = s.watchlist;
@@ -288,9 +310,11 @@ String toJson(const AppSettings& s) {
     doc["quietMuteAudio"]  = s.quietMuteAudio;
     doc["quietAutoDim"]    = s.quietAutoDim;
     doc["quietNightTheme"] = s.quietNightTheme;
+    doc["nightClockMode"]  = s.nightClockMode;
     doc["sleepTimeoutMin"] = s.sleepTimeoutMin;
     doc["sleepOnlyQuiet"]  = s.sleepOnlyQuiet;
     doc["airportsStr"]     = s.airportsStr;
+    doc["citiesStr"]       = s.citiesStr;
     doc["sdLogEnabled"]    = s.sdLogEnabled;
     doc["tsMinX"]          = s.tsMinX;
     doc["tsMaxX"]          = s.tsMaxX;
@@ -326,6 +350,12 @@ bool applyJson(AppSettings& s, const char* json) {
             strlcpy(s.customUrl, u, sizeof(s.customUrl));
         }
     }
+    if (doc["webhookUrl"].is<const char*>()) {
+        const char* u = doc["webhookUrl"].as<const char*>();
+        if (u && (u[0] == '\0' || strncasecmp(u, "http://", 7) == 0 || strncasecmp(u, "https://", 8) == 0)) {
+            strlcpy(s.webhookUrl, u, sizeof(s.webhookUrl));
+        }
+    }
     if (doc["invertColors"].is<bool>())   s.invertColors    = doc["invertColors"].as<bool>();
     if (doc["rotation"].is<int>())        s.rotation        = (doc["rotation"].as<int>() == ROT_LANDSCAPE_LEFT) ? ROT_LANDSCAPE_LEFT : ROT_LANDSCAPE_RIGHT;
     if (doc["units"].is<int>())           s.units           = (doc["units"].as<int>() == UNIT_KM) ? UNIT_KM : UNIT_NM;
@@ -335,6 +365,7 @@ bool applyJson(AppSettings& s, const char* json) {
     if (doc["cpuMhz"].is<int>())          s.cpuMhz          = clampCpuMhz(static_cast<uint16_t>(doc["cpuMhz"].as<int>()));
     if (doc["labelFormat"].is<int>())     s.labelFormat     = constrain(doc["labelFormat"].as<int>(), 0, LBL_FORMAT_COUNT - 1);
     if (doc["detailMask"].is<int>())      s.detailMask      = static_cast<uint8_t>(doc["detailMask"].as<int>() & 0x7F);
+    if (doc["colorMode"].is<int>())       s.colorMode       = static_cast<uint8_t>(constrain(doc["colorMode"].as<int>(), 0, COLOR_MODE_CNT - 1));
     if (doc["theme"].is<int>())           s.theme           = constrain(doc["theme"].as<int>(), 0, THEME_COUNT - 1);
     if (doc["altFilter"].is<int>())       s.altFilter       = constrain(doc["altFilter"].as<int>(), 0, FILTER_COUNT - 1);
     if (doc["minAltFt"].is<int>())        s.minAltFt        = constrain(doc["minAltFt"].as<int>(), 0, 50000);
@@ -343,11 +374,13 @@ bool applyJson(AppSettings& s, const char* json) {
     if (doc["showTrails"].is<bool>())     s.showTrails      = doc["showTrails"].as<bool>();
     if (doc["smoothMotion"].is<bool>())   s.smoothMotion    = doc["smoothMotion"].as<bool>();
     if (doc["headingUp"].is<bool>())      s.headingUp       = doc["headingUp"].as<bool>();
+    if (doc["autoZoom"].is<bool>())       s.autoZoom        = doc["autoZoom"].as<bool>();
     if (doc["routeLookup"].is<bool>())    s.routeLookup     = doc["routeLookup"].as<bool>();
     if (doc["proxAlertNm"].is<int>())     s.proxAlertNm     = constrain(doc["proxAlertNm"].as<int>(), 0, 100);
     if (doc["autoBrightness"].is<bool>()) s.autoBrightness  = doc["autoBrightness"].as<bool>();
     if (doc["brightness"].is<int>())      s.brightness      = constrain(doc["brightness"].as<int>(), BL_MIN_DUTY, BL_MAX_DUTY);
     if (doc["ledAlerts"].is<bool>())      s.ledAlerts       = doc["ledAlerts"].as<bool>();
+    if (doc["ledMode"].is<int>())         s.ledMode         = static_cast<uint8_t>(constrain(doc["ledMode"].as<int>(), 0, LED_MODE_COUNT - 1));
     if (doc["audioEnabled"].is<bool>())   s.audioEnabled    = doc["audioEnabled"].as<bool>();
     if (doc["alertMask"].is<int>())       s.alertMask       = static_cast<uint8_t>(doc["alertMask"].as<int>() & 0x3F);
     if (doc["watchlist"].is<const char*>()) strlcpy(s.watchlist, doc["watchlist"].as<const char*>(), sizeof(s.watchlist));
@@ -358,9 +391,11 @@ bool applyJson(AppSettings& s, const char* json) {
     if (doc["quietMuteAudio"].is<bool>()) s.quietMuteAudio  = doc["quietMuteAudio"].as<bool>();
     if (doc["quietAutoDim"].is<bool>())   s.quietAutoDim    = doc["quietAutoDim"].as<bool>();
     if (doc["quietNightTheme"].is<bool>())s.quietNightTheme = doc["quietNightTheme"].as<bool>();
+    if (doc["nightClockMode"].is<bool>()) s.nightClockMode  = doc["nightClockMode"].as<bool>();
     if (doc["sleepTimeoutMin"].is<int>()) s.sleepTimeoutMin = constrain(doc["sleepTimeoutMin"].as<int>(), 0, 240);
     if (doc["sleepOnlyQuiet"].is<bool>()) s.sleepOnlyQuiet  = doc["sleepOnlyQuiet"].as<bool>();
     if (doc["airportsStr"].is<const char*>()) strlcpy(s.airportsStr, doc["airportsStr"].as<const char*>(), sizeof(s.airportsStr));
+    if (doc["citiesStr"].is<const char*>())   strlcpy(s.citiesStr, doc["citiesStr"].as<const char*>(), sizeof(s.citiesStr));
     if (doc["sdLogEnabled"].is<bool>())   s.sdLogEnabled    = doc["sdLogEnabled"].as<bool>();
     if (doc["tsMinX"].is<int>())          s.tsMinX          = static_cast<int16_t>(constrain(doc["tsMinX"].as<int>(), 0, 4095));
     if (doc["tsMaxX"].is<int>())          s.tsMaxX          = static_cast<int16_t>(constrain(doc["tsMaxX"].as<int>(), 0, 4095));
