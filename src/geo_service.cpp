@@ -174,11 +174,17 @@ bool findNearestAirports(double homeLat, double homeLon,
         }
     };
 
-    // Tier 1 & 2: Overpass primary + Kumi mirror (fast node-only IATA/ICAO search)
-    char query[200];
+    // Tier 1 & 2: Overpass primary + Kumi mirror
+    // Use `nwr` (node + way + relation) + `out center` because major airports
+    // are almost always mapped as polygon ways/relations in OpenStreetMap!
+    // Filter by `icao` (4-letter codes, compatible with METAR) or `iata`.
+    char query[280];
     snprintf(query, sizeof(query),
-             "[out:json][timeout:8];node[\"aeroway\"=\"aerodrome\"][\"iata\"](around:160000,%.4f,%.4f);out 18;",
-             homeLat, homeLon);
+             "[out:json][timeout:10];("
+             "nwr[\"aeroway\"=\"aerodrome\"][\"icao\"](around:250000,%.4f,%.4f);"
+             "nwr[\"aeroway\"=\"aerodrome\"][\"iata\"](around:250000,%.4f,%.4f);"
+             ");out center tags;",
+             homeLat, homeLon, homeLat, homeLon);
     String body = "data=" + urlEncode(query);
     const char* mirrors[2] = {
         "https://overpass-api.de/api/interpreter",
@@ -189,27 +195,35 @@ bool findNearestAirports(double homeLat, double homeLon,
     for (int m = 0; m < 2 && foundCnt == 0; ++m) {
         WiFiClientSecure client;
         client.setInsecure();
-        client.setTimeout(9);
+        client.setTimeout(12);
         HTTPClient http;
         http.useHTTP10(true);
         http.setConnectTimeout(6000);
-        http.setTimeout(9000);
+        http.setTimeout(12000);
         http.setUserAgent(APP_NAME "/" APP_VERSION " (github@multiple-uses.site)");
         if (!http.begin(client, mirrors[m])) continue;
         http.addHeader("Content-Type", "application/x-www-form-urlencoded");
         int code = http.POST(body);
         if (code == HTTP_CODE_OK) {
             JsonDocument filter;
-            filter["elements"][0]["lat"]          = true;
-            filter["elements"][0]["lon"]          = true;
-            filter["elements"][0]["tags"]["iata"] = true;
-            filter["elements"][0]["tags"]["icao"] = true;
+            filter["elements"][0]["lat"]           = true;
+            filter["elements"][0]["lon"]           = true;
+            filter["elements"][0]["center"]["lat"] = true;
+            filter["elements"][0]["center"]["lon"] = true;
+            filter["elements"][0]["tags"]["iata"]  = true;
+            filter["elements"][0]["tags"]["icao"]  = true;
             JsonDocument doc;
             http.getStream().setTimeout(0);
             if (!deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter))) {
                 for (JsonObject el : doc["elements"].as<JsonArray>()) {
-                    const char* cs = el["tags"]["icao"] | (el["tags"]["iata"] | "");
-                    insertApt(cs, el["lat"] | 0.0, el["lon"] | 0.0);
+                    const char* icao = el["tags"]["icao"] | "";
+                    const char* iata = el["tags"]["iata"] | "";
+                    const char* cs   = (icao[0] != '\0') ? icao : iata;
+                    double lat = el["lat"].is<double>() ? el["lat"].as<double>()
+                               : (el["center"]["lat"] | 0.0);
+                    double lon = el["lon"].is<double>() ? el["lon"].as<double>()
+                               : (el["center"]["lon"] | 0.0);
+                    insertApt(cs, lat, lon);
                 }
                 if (foundCnt > 0) outSource = mirrorNames[m];
             }

@@ -6,7 +6,7 @@
 // Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "2.1.0"
+#define APP_VERSION         "2.1.1"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
 #define MDNS_HOSTNAME       "cyd-flightradar"

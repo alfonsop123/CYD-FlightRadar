@@ -85,10 +85,11 @@ bool runPortal(AppSettings& settings, TFT_eSPI& tft, bool forcePortal) {
 
     WiFiManagerParameter pIntro(
         "<div style='background:#0d2215;border:1px solid #1d4b2c;border-radius:8px;padding:10px;margin:10px 0;font-size:13px;line-height:1.45;'>"
-        "<b style='color:#39ff74;'>Quick Setup (2 easy steps)</b><br>"
-        "1. Pick your home Wi-Fi &amp; password above and tap <b>Save</b>.<br>"
-        "2. Once connected, open <code>http://cyd-flightradar.local/</code> (or the IP shown on screen) "
-        "to <b>search your address</b>, view the live browser radar, configure alerts, labels &amp; OTA updates!"
+        "<b style='color:#39ff74;'>Wi-Fi Hotspot Setup Only (not the main dashboard!)</b><br>"
+        "1. Tap <b>Configure WiFi</b> above to join your home Wi-Fi.<br>"
+        "2. Then tap <b>Exit</b>, reconnect your phone to your home Wi-Fi, and open "
+        "<code>http://cyd-flightradar.local/</code> (or the IP shown on the CYD screen) "
+        "for the <b>full Settings Dashboard &amp; 1-click GitHub Auto-Update</b>!"
         "</div>"
         "<p style='font-size:12px;color:#9ab;margin:4px 0 8px;'>Optional — leave coordinates at 0.0 to search by address later:</p>");
 
