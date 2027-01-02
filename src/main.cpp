@@ -723,6 +723,65 @@ void loop() {
                 case UI_ACTION_OPEN_CONFIG:
                     openOnDeviceSettings();
                     break;
+                case UI_ACTION_SHOW_WEATHER: {
+                    const MetarInfo& m = g_snapshot.metar;
+                    if (m.valid) {
+                        const ThemePalette pal = themePaletteFor(g_settings.theme);
+                        g_tft.fillScreen(COL_BLACK);
+                        g_tft.drawRoundRect(8, 8, SCREEN_W - 16, SCREEN_H - 16, 8, pal.gridOuter);
+                        g_tft.setTextDatum(TC_DATUM);
+                        char ttl[32];
+                        snprintf(ttl, sizeof(ttl), "WEATHER: %s", m.station);
+                        g_tft.setTextColor(pal.sweepLead, COL_BLACK);
+                        g_tft.drawString(ttl, SCREEN_W / 2, 20, 4);
+
+                        const char* desc = "Clear / Good flying weather";
+                        uint16_t col = pal.sweepLead;
+                        if (strcmp(m.fltCat, "MVFR") == 0)      { desc = "Marginal / Lower clouds"; col = COL_ALT_CRUISE; }
+                        else if (strcmp(m.fltCat, "IFR") == 0)  { desc = "Low visibility / Rain or fog"; col = COL_ERROR; }
+                        else if (strcmp(m.fltCat, "LIFR") == 0) { desc = "Very poor / Dense fog"; col = COL_ALT_HIGH; }
+                        char catLine[44];
+                        snprintf(catLine, sizeof(catLine), "%s - %s", m.fltCat, desc);
+                        g_tft.setTextColor(col, COL_BLACK);
+                        g_tft.drawString(catLine, SCREEN_W / 2, 54, 2);
+                        g_tft.drawFastHLine(24, 78, SCREEN_W - 48, COL_BORDER);
+
+                        g_tft.setTextDatum(TL_DATUM);
+                        g_tft.setTextColor(COL_WHITE, COL_BLACK);
+                        char ln[48];
+                        if (m.windKt <= 0) snprintf(ln, sizeof(ln), "Wind: Calm (0 kt)");
+                        else snprintf(ln, sizeof(ln), "Wind: %s deg @ %d kt", m.windDir, static_cast<int>(m.windKt));
+                        g_tft.drawString(ln, 24, 92, 2);
+
+                        if (m.hasTemp) {
+                            int tempF = (static_cast<int>(m.tempC) * 9) / 5 + 32;
+                            snprintf(ln, sizeof(ln), "Temp: %d C  (%d F)", static_cast<int>(m.tempC), tempF);
+                            g_tft.drawString(ln, 24, 118, 2);
+                        }
+                        if (m.visib[0]) {
+                            snprintf(ln, sizeof(ln), "Visibility: %s mi", m.visib);
+                            g_tft.drawString(ln, 24, 144, 2);
+                        }
+                        if (m.altim > 0.0f) {
+                            if (m.altim > 500.0f) snprintf(ln, sizeof(ln), "Pressure: %.0f hPa", m.altim);
+                            else snprintf(ln, sizeof(ln), "Pressure: %.2f inHg", m.altim);
+                            g_tft.drawString(ln, 24, 170, 2);
+                        }
+
+                        g_tft.setTextDatum(BC_DATUM);
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                        g_tft.drawString("Tap anywhere to return to radar", SCREEN_W / 2, SCREEN_H - 18, 1);
+
+                        uint32_t opened = millis();
+                        int16_t rx = 0, ry = 0;
+                        while ((millis() - opened) < 15000UL) {
+                            if ((millis() - opened) > 350UL && TouchManager::pollEvent(rx, ry) == TOUCH_TAP) break;
+                            delay(15);
+                        }
+                        g_ui.drawStaticFrame(g_settings, g_tempMuted);
+                    }
+                    break;
+                }
                 case UI_ACTION_NONE:
                 default:
                     break;

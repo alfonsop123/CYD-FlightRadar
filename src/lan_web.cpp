@@ -242,10 +242,10 @@ th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--ac)}
     </div>
 
     <div class="card">
-      <h2>Nearest Airport Markers (max 3)</h2>
-      <p class="hint">Shows airport diamonds &amp; codes on both the CYD screen and the live browser radar above. Works right after searching your address (even before saving!).</p>
+      <h2>Nearest Airport Markers (max 8)</h2>
+      <p class="hint">Shows airport diamonds &amp; collision-free codes on both the CYD screen and the live browser radar above. Works right after searching your address (even before saving!).</p>
       <div class="row" style="margin:0 0 8px">
-        <button type="button" onclick="findNearestAirports()">Auto-Find 3 Nearest Airports</button>
+        <button type="button" onclick="findNearestAirports()">Auto-Find Nearest Airports (up to 8)</button>
         <button type="button" class="sec" onclick="$('airportsStr').value='';$('aptRes').textContent='Cleared — tap Save All Settings.'">Clear</button>
       </div>
       <div id="aptRes"></div>
@@ -491,10 +491,12 @@ function drawRadar(){
   ctx.fillText(Math.round(radNm*dMul)+dUnit,C+4,C-R+10);
   const pr=3+Math.sin(performance.now()*0.005)*1.5;
   ctx.fillStyle=pal[2];ctx.beginPath();ctx.arc(C,C,pr,0,Math.PI*2);ctx.fill();
-  // Draw added airport markers right on the browser radar canvas!
+  // Draw up to 8 added airport markers with 4-anchor collision-free labels!
   const aptStr=(lastStatus.airportsStr||'').trim(),hLat=Number(lastStatus.homeLat||0),hLon=Number(lastStatus.homeLon||0);
+  const aptBoxes=[];
   if(aptStr&&(Math.abs(hLat)>0.001||Math.abs(hLon)>0.001)){
-    aptStr.split(/[;\n]/).slice(0,3).forEach(ent=>{
+    ctx.font='9px monospace';
+    aptStr.split(/[;\n]/).slice(0,8).forEach(ent=>{
       const m=ent.trim().match(/^([A-Za-z0-9]+)\s*:\s*([-\d.]+)\s*,\s*([-\d.]+)/);if(!m)return;
       const aLat=parseFloat(m[2]),aLon=parseFloat(m[3]);
       const dLat=(aLat-hLat)*Math.PI/180,dLon=(aLon-hLon)*Math.PI/180,avg=(aLat+hLat)*0.5*Math.PI/180;
@@ -503,7 +505,15 @@ function drawRadar(){
       const px=C+(eNm/radNm)*R,py=C-(nNm/radNm)*R;
       ctx.strokeStyle='#ffffff';ctx.lineWidth=1.2;ctx.beginPath();
       ctx.moveTo(px,py-4);ctx.lineTo(px+4,py);ctx.lineTo(px,py+4);ctx.lineTo(px-4,py);ctx.closePath();ctx.stroke();
-      ctx.fillStyle='#ffffff';ctx.textAlign='left';ctx.font='9px monospace';ctx.fillText(m[1].toUpperCase(),px+6,py+3);
+      const lbl=m[1].toUpperCase(),tw=ctx.measureText(lbl).width+2,th=10;
+      const cands=[[px+6,py-5],[px-tw-6,py-5],[px-tw/2,py-14],[px-tw/2,py+6]];
+      for(const [lx,ly] of cands){
+        if(lx<2||lx+tw>W-2||ly<2||ly+th>W-2)continue;
+        if(aptBoxes.some(b=>!(lx+tw<b[0]||b[0]+b[2]<lx||ly+th<b[1]||b[1]+b[3]<ly)))continue;
+        ctx.fillStyle='rgba(0,0,0,0.75)';ctx.fillRect(lx-1,ly,tw+2,th);
+        ctx.fillStyle='#ffffff';ctx.textAlign='left';ctx.fillText(lbl,lx,ly+8);
+        aptBoxes.push([lx,ly,tw,th]);break;
+      }
     });
   }
   (lastStatus.aircraft||[]).forEach(a=>{
@@ -542,8 +552,9 @@ async function loadStatus(){
     const mb=$('metarBar');
     if(s.metar&&s.metar.valid){
       const mc={VFR:'#39ff74',MVFR:'#38bdf8',IFR:'#ff5555',LIFR:'#f472b6'}[s.metar.cat]||'#39ff74';
+      const md={VFR:'Clear / Good vis',MVFR:'Marginal / Cloudy',IFR:'Low vis / Rain or fog',LIFR:'Very poor / Dense fog'}[s.metar.cat]||'';
       const altTxt=s.metar.altim>0?(s.metar.altim>500?(Math.round(s.metar.altim)+' hPa'):(s.metar.altim.toFixed(2)+' inHg')):'';
-      mb.innerHTML=`<span class="mcat" style="background:${mc}">${esc(s.metar.cat)}</span><b>METAR ${esc(s.metar.st)}</b><span>Wind ${esc(s.metar.wdir)}&deg; @ ${s.metar.wspd}kt</span>${s.metar.hasTemp?`<span>${s.metar.temp}&deg;C</span>`:''}${s.metar.vis?`<span>Vis ${esc(s.metar.vis)}</span>`:''}${altTxt?`<span>${altTxt}</span>`:''}`;
+      mb.innerHTML=`<span class="mcat" style="background:${mc}" title="${esc(md)}">${esc(s.metar.cat)}</span><b>${esc(s.metar.st)}</b><span>${esc(md)}</span><span>&bull; Wind ${s.metar.wspd>0?esc(s.metar.wdir)+'&deg; @ '+s.metar.wspd+'kt':'Calm'}</span>${s.metar.hasTemp?`<span>${s.metar.temp}&deg;C (${Math.round(s.metar.temp*9/5+32)}&deg;F)</span>`:''}${s.metar.vis?`<span>Vis ${esc(s.metar.vis)}mi</span>`:''}${altTxt?`<span>${altTxt}</span>`:''}`;
       mb.classList.add('show');
     }else mb.classList.remove('show');
     const rb=$('recBar');

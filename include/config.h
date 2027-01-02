@@ -6,7 +6,7 @@
 // Project Identity & OTA Update Source
 // ---------------------------------------------------------------------------
 #define APP_NAME            "CYD-FlightRadar"
-#define APP_VERSION         "2.1.1"
+#define APP_VERSION         "2.2.0"
 #define AP_SETUP_SSID       "CYD-FlightRadar-Setup"
 #define AP_TIMEOUT_SECONDS  300
 #define MDNS_HOSTNAME       "cyd-flightradar"
@@ -133,13 +133,13 @@
 #define DEFAULT_ALT_MAX_FT      50000
 #define DEFAULT_FPS_CAP         30
 #define MAX_AIRCRAFT            64
-#define MAX_AIRPORTS            3
+#define MAX_AIRPORTS            8
 #define MAX_SAVED_WIFI          3
 #define TRAIL_POINTS            8
 #define DEAD_RECKON_MAX_SEC     30.0f
 #define CUSTOM_URL_MAX_LEN      192
 #define WATCHLIST_MAX_LEN       128
-#define AIRPORTS_STR_MAX_LEN    112
+#define AIRPORTS_STR_MAX_LEN    256
 
 #define NM_TO_KM                1.852f
 #define KT_TO_KMH               1.852f

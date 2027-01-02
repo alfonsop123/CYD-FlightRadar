@@ -144,7 +144,7 @@ bool findNearestAirports(double homeLat, double homeLon,
     PauseAdsbGuard guard;
 
     struct FoundApt { char code[6]; double lat; double lon; float dist; };
-    FoundApt top[3];
+    FoundApt top[MAX_AIRPORTS];
     memset(top, 0, sizeof(top));
     int foundCnt = 0;
 
@@ -160,17 +160,17 @@ bool findNearestAirports(double homeLat, double homeLon,
         for (int i = 0; i < foundCnt; ++i) {
             if (strcmp(top[i].code, code) == 0) return;
         }
-        if (foundCnt < 3 || d < top[2].dist) {
-            int pos = (foundCnt < 3) ? foundCnt : 2;
+        if (foundCnt < MAX_AIRPORTS || d < top[MAX_AIRPORTS - 1].dist) {
+            int pos = (foundCnt < MAX_AIRPORTS) ? foundCnt : (MAX_AIRPORTS - 1);
             while (pos > 0 && d < top[pos - 1].dist) {
-                if (pos < 3) top[pos] = top[pos - 1];
+                if (pos < MAX_AIRPORTS) top[pos] = top[pos - 1];
                 --pos;
             }
             strlcpy(top[pos].code, code, sizeof(top[pos].code));
             top[pos].lat  = lat;
             top[pos].lon  = lon;
             top[pos].dist = d;
-            if (foundCnt < 3) ++foundCnt;
+            if (foundCnt < MAX_AIRPORTS) ++foundCnt;
         }
     };
 

@@ -242,7 +242,7 @@ void draw(TFT_eSPI& tft, const AppSettings& settings, bool tempMuted) {
         snprintf(vBuf, sizeof(vBuf), "%.2f", settings.homeLon);
         drawTile(tft, 2, 0, "HOME LON", vBuf, pal.gridOuter, textMain, tileBg, titleDim);
 
-        drawTile(tft, 0, 1, "AIRPORTS", "FIND 3", pal.proxRing, pal.proxRing, tileBg, titleDim);
+        drawTile(tft, 0, 1, "AIRPORTS", "FIND 8", pal.proxRing, pal.proxRing, tileBg, titleDim);
         drawTile(tft, 1, 1, "AIRPORTS", settings.airportsStr[0] ? "CLEAR" : "NONE", pal.gridOuter,
                  settings.airportsStr[0] ? COL_WARN : titleDim, tileBg, titleDim);
         snprintf(vBuf, sizeof(vBuf), "%unm", settings.radiusNm);

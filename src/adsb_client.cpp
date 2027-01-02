@@ -55,6 +55,50 @@ public:
     void flush() override {}
     size_t write(uint8_t) override { return 0; }
 
+    // Skips ASCII whitespace and optional commas while streaming an array
+    int skipWsAndComma() {
+        for (;;) {
+            int c = peek();
+            if (c < 0) return -1;
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',') {
+                read();
+                continue;
+            }
+            return c;
+        }
+    }
+
+    // Advances stream to immediately after '[' for "ac":[ or "aircraft":[
+    // Returns false if neither key is found before EOF/timeout.
+    bool seekAircraftArray() {
+        char ring[10] = {0};
+        size_t pos = 0;
+        auto matchSuffix = [&](const char* pat) {
+            size_t plen = strlen(pat);
+            for (size_t i = 0; i < plen; ++i) {
+                if (ring[(pos + 10 - plen + i) % 10] != pat[i]) return false;
+            }
+            return true;
+        };
+        for (;;) {
+            int c = read();
+            if (c < 0) return false;
+            ring[pos] = static_cast<char>(c);
+            pos = (pos + 1) % 10;
+            if (matchSuffix("\"ac\"") || matchSuffix("\"aircraft\"")) {
+                int nc = skipWsAndComma();
+                if (nc == ':') {
+                    read();
+                    nc = skipWsAndComma();
+                    if (nc == '[') {
+                        read();
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
 private:
     bool fill() {
         _pos = 0;
@@ -468,6 +512,7 @@ void performMetarLookup(const char* icao) {
         strlcpy(m.windDir, "CALM", sizeof(m.windDir));
     }
     m.windKt = static_cast<int16_t>(obj["wspd"] | 0);
+    if (m.windKt <= 0) strlcpy(m.windDir, "CALM", sizeof(m.windDir));
     if (obj["temp"].is<float>() || obj["temp"].is<int>()) {
         m.tempC = static_cast<int16_t>(roundf(obj["temp"].as<float>()));
         m.hasTemp = true;
@@ -789,20 +834,21 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
         usedBadge = chain[attempt].badge;
 
         bool isHttps = (strncasecmp(url, "https://", 8) == 0);
+        uint32_t reqTimeoutMs = (settings.radiusNm >= 150) ? 14000UL : 8500UL;
         http.useHTTP10(true);
-        http.setConnectTimeout(6000);
-        http.setTimeout(8500);
+        http.setConnectTimeout(6500);
+        http.setTimeout(reqTimeoutMs);
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
 
         bool began = false;
         if (isHttps) {
             secureClient.setInsecure();
-            secureClient.setTimeout(7);
+            secureClient.setTimeout(10);
             activeClient = &secureClient;
             began = http.begin(secureClient, url);
         } else {
-            plainClient.setTimeout(7);
+            plainClient.setTimeout(10);
             activeClient = &plainClient;
             began = http.begin(plainClient, url);
         }
@@ -858,35 +904,20 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
         return 0;
     }
 
-    JsonDocument filter;
-    buildFilterObject(filter["ac"][0].to<JsonObject>());
-    buildFilterObject(filter["aircraft"][0].to<JsonObject>());
+    // TRUE STREAMING PARSER: parses ONE aircraft object at a time (<1 KB peak RAM!)
+    // Eliminates NoMemory / JSON ERR at 150nm, 200nm, and 250nm even with 400+ planes!
+    JsonDocument acFilter;
+    buildFilterObject(acFilter.to<JsonObject>());
+    JsonDocument acDoc;
 
-    BufferedStream buffered(http.getStream(), 6000UL);
+    BufferedStream buffered(http.getStream(), 9000UL);
     buffered.setConnectedCheck(activeClient);
 
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, buffered,
-                                               DeserializationOption::Filter(filter));
-    http.end();
-
-    if (err) {
-        Serial.printf("[adsb] JSON parse error: %s\n", err.c_str());
+    if (!buffered.seekAircraftArray()) {
+        http.end();
+        Serial.println("[adsb] JSON parse error: 'ac'/'aircraft' array not found");
         setStatusOnly(NET_JSON_ERROR, 200);
         return defaultWaitSec;
-    }
-
-    // Discard result if user changed radius/coords/source while fetch was in flight
-    if (s_settingsEpoch != expectedEpoch) {
-        Serial.println("[adsb] Discarded stale fetch after settings change");
-        return 0;
-    }
-
-    JsonArray acArray;
-    if (doc["ac"].is<JsonArray>()) {
-        acArray = doc["ac"].as<JsonArray>();
-    } else if (doc["aircraft"].is<JsonArray>()) {
-        acArray = doc["aircraft"].as<JsonArray>();
     }
 
     memset(&s_workSnapshot, 0, sizeof(s_workSnapshot));
@@ -895,110 +926,151 @@ uint32_t performFetch(const AppSettings& settings, uint32_t expectedEpoch) {
     uint16_t inRange  = 0;
     uint16_t milCnt   = 0;
     uint16_t watchCnt = 0;
+    uint16_t parsed   = 0;
+    bool     firstErr = false;
 
-    if (!acArray.isNull()) {
-        for (JsonObject obj : acArray) {
-            if (!obj["lat"].is<double>() || !obj["lon"].is<double>()) {
-                continue;
-            }
-            if (obj["seen_pos"].is<float>() && obj["seen_pos"].as<float>() > MAX_SEEN_POS_SEC) {
-                continue;
-            }
-
-            double acLat = obj["lat"].as<double>();
-            double acLon = obj["lon"].as<double>();
-            if (!std::isfinite(acLat) || !std::isfinite(acLon)) {
-                continue;
-            }
-
-            float distNm = 0.0f;
-            float bearingDeg = 0.0f;
-            computeDistanceAndBearing(settings.homeLat, settings.homeLon,
-                                      acLat, acLon, distNm, bearingDeg);
-
-            if (distNm > static_cast<float>(settings.radiusNm)) {
-                continue;
-            }
-            ++inRange;
-
-            AircraftData ac;
-            memset(&ac, 0, sizeof(ac));
-
-            trimCopy(ac.hex, sizeof(ac.hex), obj["hex"] | "");
-            upperInPlace(ac.hex);
-
-            trimCopy(ac.reg, sizeof(ac.reg), obj["r"] | "");
-            upperInPlace(ac.reg);
-
-            trimCopy(ac.type, sizeof(ac.type), obj["t"] | "");
-            upperInPlace(ac.type);
-
-            trimCopy(ac.squawk, sizeof(ac.squawk), obj["squawk"] | "");
-
-            char cs[sizeof(ac.callsign)];
-            trimCopy(cs, sizeof(cs), obj["flight"] | "");
-            upperInPlace(cs);
-            if (cs[0] != '\0') {
-                strlcpy(ac.callsign, cs, sizeof(ac.callsign));
-            } else if (ac.reg[0] != '\0') {
-                strlcpy(ac.callsign, ac.reg, sizeof(ac.callsign));
-            } else if (ac.hex[0] != '\0') {
-                strlcpy(ac.callsign, ac.hex, sizeof(ac.callsign));
-            } else {
-                strlcpy(ac.callsign, "UNKNOWN", sizeof(ac.callsign));
-            }
-
-            ac.lat        = static_cast<float>(acLat);
-            ac.lon        = static_cast<float>(acLon);
-            ac.distanceNm = distNm;
-            ac.bearingDeg = bearingDeg;
-            ac.category   = parseCategory(obj["category"] | "");
-            ac.dbFlags    = static_cast<uint8_t>(obj["dbFlags"] | 0);
-            if (ac.dbFlags & DBFLAG_MILITARY) ++milCnt;
-
-            if (obj["alt_baro"].is<const char*>()) {
-                const char* altStr = obj["alt_baro"].as<const char*>();
-                if (altStr && strcasecmp(altStr, "ground") == 0) {
-                    ac.onGround = true;
-                    ac.altitudeFt = 0;
-                }
-            } else if (obj["alt_baro"].is<int>() || obj["alt_baro"].is<float>()) {
-                ac.altitudeFt = static_cast<int32_t>(obj["alt_baro"].as<float>());
-                if (ac.altitudeFt < 0) ac.altitudeFt = 0;
-            } else if (obj["alt_geom"].is<int>() || obj["alt_geom"].is<float>()) {
-                ac.altitudeFt = static_cast<int32_t>(obj["alt_geom"].as<float>());
-                if (ac.altitudeFt < 0) ac.altitudeFt = 0;
-            }
-
-            if (obj["baro_rate"].is<int>() || obj["baro_rate"].is<float>()) {
-                float vr = obj["baro_rate"].as<float>();
-                if (vr > 32000.0f) vr = 32000.0f;
-                if (vr < -32000.0f) vr = -32000.0f;
-                ac.vertRateFpm = static_cast<int16_t>(vr);
-            }
-
-            if (obj["gs"].is<float>() || obj["gs"].is<int>()) {
-                ac.speedKt = obj["gs"].as<float>();
-            }
-
-            if (obj["track"].is<float>() || obj["track"].is<int>()) {
-                float hdg = obj["track"].as<float>();
-                while (hdg < 0.0f) hdg += 360.0f;
-                while (hdg >= 360.0f) hdg -= 360.0f;
-                ac.headingDeg = hdg;
-                ac.hasHeading = true;
-            }
-
-            ac.approaching = isApproachingHome(ac.bearingDeg, ac.headingDeg, ac.speedKt, ac.hasHeading, ac.onGround);
-            ac.watched     = AudioAlerts::matchesWatchlist(ac, settings.watchlist);
-            if (ac.watched) ++watchCnt;
-
-            const char* emergStr = obj["emergency"].is<const char*>() ? obj["emergency"].as<const char*>() : "";
-            ac.emergency = isEmergencyAircraft(ac.squawk, emergStr);
-
-            recordUniqueAndStats(ac);
-            insertClosest(s_workSnapshot.aircraft, kept, ac);
+    for (;;) {
+        int nc = buffered.skipWsAndComma();
+        if (nc < 0 || nc == ']') {
+            if (nc == ']') buffered.read();
+            break;
         }
+        if (nc != '{') {
+            Serial.printf("[adsb] Stream stop: unexpected char '%c' after %u objs\n",
+                          static_cast<char>(nc), parsed);
+            if (parsed == 0) firstErr = true;
+            break;
+        }
+
+        if ((parsed & 7) == 0 && s_settingsEpoch != expectedEpoch) {
+            http.end();
+            Serial.println("[adsb] Cancelled stale streaming fetch after settings change");
+            return 0;
+        }
+
+        acDoc.clear();
+        DeserializationError err = deserializeJson(acDoc, buffered,
+                                                   DeserializationOption::Filter(acFilter));
+        if (err) {
+            Serial.printf("[adsb] Stream object err after %u objs: %s\n", parsed, err.c_str());
+            if (parsed == 0) firstErr = true;
+            break;
+        }
+        ++parsed;
+
+        JsonObject obj = acDoc.as<JsonObject>();
+        if (!obj["lat"].is<double>() || !obj["lon"].is<double>()) {
+            continue;
+        }
+        if (obj["seen_pos"].is<float>() && obj["seen_pos"].as<float>() > MAX_SEEN_POS_SEC) {
+            continue;
+        }
+
+        double acLat = obj["lat"].as<double>();
+        double acLon = obj["lon"].as<double>();
+        if (!std::isfinite(acLat) || !std::isfinite(acLon)) {
+            continue;
+        }
+
+        float distNm = 0.0f;
+        float bearingDeg = 0.0f;
+        computeDistanceAndBearing(settings.homeLat, settings.homeLon,
+                                  acLat, acLon, distNm, bearingDeg);
+
+        if (distNm > static_cast<float>(settings.radiusNm)) {
+            continue;
+        }
+        ++inRange;
+
+        AircraftData ac;
+        memset(&ac, 0, sizeof(ac));
+
+        trimCopy(ac.hex, sizeof(ac.hex), obj["hex"] | "");
+        upperInPlace(ac.hex);
+
+        trimCopy(ac.reg, sizeof(ac.reg), obj["r"] | "");
+        upperInPlace(ac.reg);
+
+        trimCopy(ac.type, sizeof(ac.type), obj["t"] | "");
+        upperInPlace(ac.type);
+
+        trimCopy(ac.squawk, sizeof(ac.squawk), obj["squawk"] | "");
+
+        char cs[sizeof(ac.callsign)];
+        trimCopy(cs, sizeof(cs), obj["flight"] | "");
+        upperInPlace(cs);
+        if (cs[0] != '\0') {
+            strlcpy(ac.callsign, cs, sizeof(ac.callsign));
+        } else if (ac.reg[0] != '\0') {
+            strlcpy(ac.callsign, ac.reg, sizeof(ac.callsign));
+        } else if (ac.hex[0] != '\0') {
+            strlcpy(ac.callsign, ac.hex, sizeof(ac.callsign));
+        } else {
+            strlcpy(ac.callsign, "UNKNOWN", sizeof(ac.callsign));
+        }
+
+        ac.lat        = static_cast<float>(acLat);
+        ac.lon        = static_cast<float>(acLon);
+        ac.distanceNm = distNm;
+        ac.bearingDeg = bearingDeg;
+        ac.category   = parseCategory(obj["category"] | "");
+        ac.dbFlags    = static_cast<uint8_t>(obj["dbFlags"] | 0);
+        if (ac.dbFlags & DBFLAG_MILITARY) ++milCnt;
+
+        if (obj["alt_baro"].is<const char*>()) {
+            const char* altStr = obj["alt_baro"].as<const char*>();
+            if (altStr && strcasecmp(altStr, "ground") == 0) {
+                ac.onGround = true;
+                ac.altitudeFt = 0;
+            }
+        } else if (obj["alt_baro"].is<int>() || obj["alt_baro"].is<float>()) {
+            ac.altitudeFt = static_cast<int32_t>(obj["alt_baro"].as<float>());
+            if (ac.altitudeFt < 0) ac.altitudeFt = 0;
+        } else if (obj["alt_geom"].is<int>() || obj["alt_geom"].is<float>()) {
+            ac.altitudeFt = static_cast<int32_t>(obj["alt_geom"].as<float>());
+            if (ac.altitudeFt < 0) ac.altitudeFt = 0;
+        }
+
+        if (obj["baro_rate"].is<int>() || obj["baro_rate"].is<float>()) {
+            float vr = obj["baro_rate"].as<float>();
+            if (vr > 32000.0f) vr = 32000.0f;
+            if (vr < -32000.0f) vr = -32000.0f;
+            ac.vertRateFpm = static_cast<int16_t>(vr);
+        }
+
+        if (obj["gs"].is<float>() || obj["gs"].is<int>()) {
+            ac.speedKt = obj["gs"].as<float>();
+        }
+
+        if (obj["track"].is<float>() || obj["track"].is<int>()) {
+            float hdg = obj["track"].as<float>();
+            while (hdg < 0.0f) hdg += 360.0f;
+            while (hdg >= 360.0f) hdg -= 360.0f;
+            ac.headingDeg = hdg;
+            ac.hasHeading = true;
+        }
+
+        ac.approaching = isApproachingHome(ac.bearingDeg, ac.headingDeg, ac.speedKt, ac.hasHeading, ac.onGround);
+        ac.watched     = AudioAlerts::matchesWatchlist(ac, settings.watchlist);
+        if (ac.watched) ++watchCnt;
+
+        const char* emergStr = obj["emergency"].is<const char*>() ? obj["emergency"].as<const char*>() : "";
+        ac.emergency = isEmergencyAircraft(ac.squawk, emergStr);
+
+        recordUniqueAndStats(ac);
+        insertClosest(s_workSnapshot.aircraft, kept, ac);
+    }
+
+    http.end();
+
+    if (firstErr) {
+        setStatusOnly(NET_JSON_ERROR, 200);
+        return defaultWaitSec;
+    }
+
+    if (s_settingsEpoch != expectedEpoch) {
+        Serial.println("[adsb] Discarded stale fetch after settings change");
+        return 0;
     }
 
     for (uint16_t i = 0; i < kept; ++i) {

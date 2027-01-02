@@ -11,8 +11,16 @@ enum UiAction : uint8_t {
     UI_ACTION_CYCLE_THEME,
     UI_ACTION_TOGGLE_MUTE,
     UI_ACTION_OPEN_CONFIG,
+    UI_ACTION_SHOW_WEATHER,
     UI_ACTION_TARGET_SELECTED,
     UI_ACTION_TARGET_CLEARED
+};
+
+struct LabelRect {
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
 };
 
 class RadarUI {
@@ -147,10 +155,11 @@ private:
     void drawSweepFan();
     void drawRingsAndCrosshairs(const AppSettings& settings, bool proxActive,
                                 bool quietActive, bool blinkOn);
-    void drawAirports(const AppSettings& settings, float scale);
+    void drawAirports(const AppSettings& settings, float scale, struct LabelRect* usedLabels, uint8_t& usedCount);
     void drawTrails(const AppSettings& settings, float scale);
     void drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettings& settings,
-                             uint32_t nowMs, float scale, bool blinkOn);
+                             uint32_t nowMs, float scale, bool blinkOn,
+                             struct LabelRect* usedLabels, uint8_t usedCount);
     void drawRadarOverlayMessage(const char* line1, const char* line2, uint16_t color);
     void drawWifiBars(int16_t x, int16_t y, int8_t rssi, NetStatus status);
     void drawSidebar(const RadarSnapshot& snapshot, const AppSettings& settings,

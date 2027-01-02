@@ -13,16 +13,10 @@ constexpr double   DEG2RAD_D           = 0.017453292519943295;
 constexpr float    DEG2RAD_F           = 0.017453292519943295f;
 constexpr float    SWEEP_DEG_PER_SEC   = 80.0f;
 constexpr uint8_t  MAX_CALLSIGN_LABELS = 14;
+constexpr uint8_t  MAX_SHARED_LABELS   = 22;  // Up to 8 airport tags + 14 aircraft tags
 constexpr uint32_t LOCK_GRACE_MS       = 45000UL;
 constexpr uint32_t TRAIL_EXPIRE_MS     = 180000UL;
 constexpr float    TRAIL_MIN_MOVE_NM   = 0.15f;
-
-struct LabelRect {
-    int16_t x;
-    int16_t y;
-    int16_t w;
-    int16_t h;
-};
 
 bool rectsOverlap(const LabelRect& a, const LabelRect& b) {
     return !(a.x + a.w < b.x || b.x + b.w < a.x ||
@@ -613,7 +607,8 @@ void RadarUI::drawRingsAndCrosshairs(const AppSettings& settings, bool proxActiv
     _sprite.fillCircle(RADAR_CX, RADAR_CY, 2, (proxActive && blinkOn) ? _palette.proxRing : _palette.sweepLead);
 }
 
-void RadarUI::drawAirports(const AppSettings& settings, float scale) {
+void RadarUI::drawAirports(const AppSettings& settings, float scale,
+                           LabelRect* usedLabels, uint8_t& usedCount) {
     float maxRSq = static_cast<float>(settings.radiusNm) * static_cast<float>(settings.radiusNm);
     uint16_t markerCol = (_activeTheme == THEME_NIGHT) ? 0xF800 : COL_AIRPORT;
 
@@ -631,15 +626,31 @@ void RadarUI::drawAirports(const AppSettings& settings, float scale) {
         int16_t y = static_cast<int16_t>(RADAR_CY - ry * scale);
         if (x < 6 || x >= RADAR_SIZE - 6 || y < 6 || y >= RADAR_SIZE - 6) continue;
 
-        // Crisp airport diamond + crosshair + high-contrast code tag
+        // Always draw crisp airport diamond marker
         _sprite.drawLine(x, y - 4, x + 4, y, markerCol);
         _sprite.drawLine(x + 4, y, x, y + 4, markerCol);
         _sprite.drawLine(x, y + 4, x - 4, y, markerCol);
         _sprite.drawLine(x - 4, y, x, y - 4, markerCol);
         _sprite.drawPixel(x, y, markerCol);
-        _sprite.setTextColor(markerCol, COL_BLACK);
-        int16_t lx = (x + 28 < RADAR_SIZE - 2) ? (x + 6) : (x - static_cast<int16_t>(strlen(ap.code) * 6) - 5);
-        _sprite.drawString(ap.code, lx, y - 3, 1);
+
+        // 4-anchor collision-free label placement (right, left, above, below)
+        int16_t tw = static_cast<int16_t>(strlen(ap.code) * 6);
+        int16_t th = 9;
+        const LabelRect cands[4] = {
+            {static_cast<int16_t>(x + 6),          static_cast<int16_t>(y - 4), tw, th},
+            {static_cast<int16_t>(x - tw - 6),     static_cast<int16_t>(y - 4), tw, th},
+            {static_cast<int16_t>(x - tw / 2),     static_cast<int16_t>(y - 14), tw, th},
+            {static_cast<int16_t>(x - tw / 2),     static_cast<int16_t>(y + 6), tw, th}
+        };
+        for (int c = 0; c < 4; ++c) {
+            const LabelRect& r = cands[c];
+            if (r.x < 4 || r.x + r.w > RADAR_SIZE - 4 || r.y < 10 || r.y + r.h > RADAR_SIZE - 4) continue;
+            if (!labelFits(usedLabels, usedCount, r)) continue;
+            _sprite.setTextColor(markerCol, COL_BLACK);
+            _sprite.drawString(ap.code, r.x, r.y, 1);
+            if (usedCount < MAX_SHARED_LABELS) usedLabels[usedCount++] = r;
+            break;
+        }
     }
 }
 
@@ -669,7 +680,8 @@ void RadarUI::drawTrails(const AppSettings& settings, float scale) {
 }
 
 void RadarUI::drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettings& settings,
-                                  uint32_t nowMs, float scale, bool blinkOn) {
+                                  uint32_t nowMs, float scale, bool blinkOn,
+                                  LabelRect* usedLabels, uint8_t usedCount) {
     int16_t posX[MAX_AIRCRAFT];
     int16_t posY[MAX_AIRCRAFT];
     bool    visible[MAX_AIRCRAFT];
@@ -772,9 +784,8 @@ void RadarUI::drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettin
         }
     }
 
-    // Callsign labels with AABB collision avoidance
-    LabelRect used[MAX_CALLSIGN_LABELS];
-    uint8_t labelsDrawn = 0;
+    // Callsign labels with shared AABB collision avoidance (also avoids airport tags!)
+    uint8_t acLabelsDrawn = 0;
     _sprite.setTextDatum(TL_DATUM);
 
     auto tryDrawLabel = [&](uint16_t idx, uint16_t color, bool force) {
@@ -792,16 +803,17 @@ void RadarUI::drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettin
         if (ly > RADAR_SIZE - 16) ly = RADAR_SIZE - 16;
 
         LabelRect cand{lx, ly, textW, 9};
-        if (!force && !labelFits(used, labelsDrawn, cand)) return;
+        if (!force && !labelFits(usedLabels, usedCount, cand)) return;
         if (force) {
             _sprite.setTextColor(color, COL_BLACK);
         } else {
             _sprite.setTextColor(color);
         }
         _sprite.drawString(lblText, lx, ly, 1);
-        if (labelsDrawn < MAX_CALLSIGN_LABELS) {
-            used[labelsDrawn++] = cand;
+        if (usedCount < MAX_SHARED_LABELS) {
+            usedLabels[usedCount++] = cand;
         }
+        ++acLabelsDrawn;
     };
 
     if (_hasLock) {
@@ -813,7 +825,7 @@ void RadarUI::drawAircraftMarkers(const RadarSnapshot& snapshot, const AppSettin
         }
     }
 
-    for (uint16_t i = 0; i < snapshot.count && labelsDrawn < MAX_CALLSIGN_LABELS; ++i) {
+    for (uint16_t i = 0; i < snapshot.count && acLabelsDrawn < MAX_CALLSIGN_LABELS; ++i) {
         if (!visible[i]) continue;
         if (_hasLock && strcmp(snapshot.aircraft[i].hex, _lockedHex) == 0) continue;
         tryDrawLabel(i, altitudeColor(snapshot.aircraft[i], blinkOn), false);
@@ -848,9 +860,11 @@ void RadarUI::drawRadarFrame(const RadarSnapshot& snapshot, const AppSettings& s
     _sprite.fillSprite(COL_BLACK);
     drawSweepFan();
     drawRingsAndCrosshairs(settings, proxActive, quietActive, blinkOn);
-    drawAirports(settings, scale);
+    LabelRect usedLabels[MAX_SHARED_LABELS];
+    uint8_t usedCount = 0;
+    drawAirports(settings, scale, usedLabels, usedCount);
     drawTrails(settings, scale);
-    drawAircraftMarkers(snapshot, settings, nowMs, scale, blinkOn);
+    drawAircraftMarkers(snapshot, settings, nowMs, scale, blinkOn, usedLabels, usedCount);
 
     if (snapshot.status == NET_NO_LOCATION && !settings.demoMode) {
         drawRadarOverlayMessage(L.setCoords, L.tapCfgCoords, COL_WARN);
@@ -1256,22 +1270,22 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
 
         if (snapshot.metar.valid) {
             uint16_t catCol = (_activeTheme == THEME_NIGHT) ? 0xF800 : _palette.sweepLead;
-            if (_activeTheme != THEME_NIGHT) {
-                if (strcmp(snapshot.metar.fltCat, "MVFR") == 0)      catCol = COL_ALT_CRUISE;
-                else if (strcmp(snapshot.metar.fltCat, "IFR") == 0)  catCol = COL_ERROR;
-                else if (strcmp(snapshot.metar.fltCat, "LIFR") == 0) catCol = COL_ALT_HIGH;
-            }
-            char mLine1[20], mLine2[20];
-            snprintf(mLine1, sizeof(mLine1), "%s %s", snapshot.metar.station, snapshot.metar.fltCat);
-            if (snapshot.metar.hasTemp) {
+            const char* plain = "CLEAR";
+            if (strcmp(snapshot.metar.fltCat, "MVFR") == 0)      { plain = "CLOUDY";  if (_activeTheme != THEME_NIGHT) catCol = COL_ALT_CRUISE; }
+            else if (strcmp(snapshot.metar.fltCat, "IFR") == 0)  { plain = "LOW VIS"; if (_activeTheme != THEME_NIGHT) catCol = COL_ERROR; }
+            else if (strcmp(snapshot.metar.fltCat, "LIFR") == 0) { plain = "FOG/BAD"; if (_activeTheme != THEME_NIGHT) catCol = COL_ALT_HIGH; }
+            char mLine1[22], mLine2[22];
+            snprintf(mLine1, sizeof(mLine1), "%s %s", snapshot.metar.station, plain);
+            if (snapshot.metar.windKt <= 0) {
+                if (snapshot.metar.hasTemp) snprintf(mLine2, sizeof(mLine2), "CALM %dC ?", static_cast<int>(snapshot.metar.tempC));
+                else                        strlcpy(mLine2, "CALM ?", sizeof(mLine2));
+            } else if (snapshot.metar.hasTemp) {
                 snprintf(mLine2, sizeof(mLine2), "%s/%dkt %dC",
-                         snapshot.metar.windDir[0] ? snapshot.metar.windDir : "---",
-                         static_cast<int>(snapshot.metar.windKt),
+                         snapshot.metar.windDir, static_cast<int>(snapshot.metar.windKt),
                          static_cast<int>(snapshot.metar.tempC));
             } else {
                 snprintf(mLine2, sizeof(mLine2), "%s/%dkt",
-                         snapshot.metar.windDir[0] ? snapshot.metar.windDir : "---",
-                         static_cast<int>(snapshot.metar.windKt));
+                         snapshot.metar.windDir, static_cast<int>(snapshot.metar.windKt));
             }
             _tft.setTextColor(catCol, sBg);
             _tft.drawString(mLine1, sx, 158, 1);
@@ -1487,6 +1501,10 @@ UiAction RadarUI::handleTouch(bool isLongPress, int16_t sx, int16_t sy,
             clearSelection();
             return UI_ACTION_TARGET_CLEARED;
         }
+    }
+
+    if (!_hasLock && snapshot.metar.valid && hitRect(sx, sy, SIDEBAR_X, 152, SIDEBAR_W, 24)) {
+        return UI_ACTION_SHOW_WEATHER;
     }
 
     if (_hasLock && hitRect(sx, sy, SIDEBAR_X, 32, SIDEBAR_W, BTN_RANGE_Y - 34)) {
