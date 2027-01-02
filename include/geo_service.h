@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "config.h"
 
 namespace GeoService {
 
@@ -9,12 +10,15 @@ namespace GeoService {
 bool geocodeAddress(const char* query, double& outLat, double& outLon,
                     String& outName, String& outError);
 
-// Finds up to 3 nearest airports around (homeLat, homeLon) using 3-tier failover:
+// Finds up to MAX_AIRPORTS nearest airports around (homeLat, homeLon) using 3-tier failover:
 //   1. overpass-api.de  ->  2. overpass.kumi.systems  ->  3. nominatim.openstreetmap.org
 // Populates `outAirportsStr` in "CODE:lat,lon;..." format and returns JSON array in `outJson` if non-null.
 bool findNearestAirports(double homeLat, double homeLon,
                          char* outAirportsStr, size_t outStrSize,
                          String& outSummary, String& outSource, String& outError,
                          String* outJsonArray = nullptr);
+
+// Fetches live airport full name + weather (METAR) for any 4-char ICAO airport via NOAA AviationWeather.
+bool fetchAirportInfo(const char* icaoCode, String& outName, MetarInfo& outMetar);
 
 } // namespace GeoService

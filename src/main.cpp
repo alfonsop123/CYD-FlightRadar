@@ -723,6 +723,189 @@ void loop() {
                 case UI_ACTION_OPEN_CONFIG:
                     openOnDeviceSettings();
                     break;
+                case UI_ACTION_SHOW_AIRPORT: {
+                    const AirportMarker* ap = g_ui.selectedAirport();
+                    if (ap != nullptr) {
+                        const ThemePalette pal = themePaletteFor(g_settings.theme);
+                        TouchInput::showBusyScreen(g_tft, g_settings, ap->code, "Fetching airport info & weather...");
+                        String fullName;
+                        MetarInfo m;
+                        bool hasInfo = GeoService::fetchAirportInfo(ap->code, fullName, m);
+
+                        g_tft.fillScreen(COL_BLACK);
+                        g_tft.drawRoundRect(8, 8, SCREEN_W - 16, SCREEN_H - 16, 8, pal.gridOuter);
+                        g_tft.setTextDatum(TC_DATUM);
+                        g_tft.setTextColor(pal.sweepLead, COL_BLACK);
+                        g_tft.drawString(ap->code, SCREEN_W / 2, 16, 4);
+
+                        if (fullName.length() > 0) {
+                            char nm[40];
+                            strlcpy(nm, fullName.c_str(), sizeof(nm));
+                            g_tft.setTextColor(COL_WHITE, COL_BLACK);
+                            g_tft.drawString(nm, SCREEN_W / 2, 46, 2);
+                        }
+                        g_tft.drawFastHLine(22, 68, SCREEN_W - 44, COL_BORDER);
+
+                        float distNm = sqrtf(ap->eastNm * ap->eastNm + ap->northNm * ap->northNm);
+                        float brgDeg = atan2f(ap->eastNm, ap->northNm) * 57.2957795f;
+                        if (brgDeg < 0.0f) brgDeg += 360.0f;
+                        float dDisp = (g_settings.units == UNIT_KM) ? (distNm * NM_TO_KM) : distNm;
+
+                        g_tft.setTextDatum(TL_DATUM);
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                        char ln[48];
+                        snprintf(ln, sizeof(ln), "Dist: %.1f %s   Bearing: %03.0f deg",
+                                 dDisp, g_settings.units == UNIT_KM ? "km" : "nm", brgDeg);
+                        g_tft.setTextColor(COL_WHITE, COL_BLACK);
+                        g_tft.drawString(ln, 20, 80, 2);
+
+                        snprintf(ln, sizeof(ln), "Coords: %.4f, %.4f", ap->lat, ap->lon);
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                        g_tft.drawString(ln, 20, 102, 1);
+
+                        if (hasInfo && m.valid) {
+                            const char* desc = "Clear / Good vis";
+                            uint16_t wc = pal.sweepLead;
+                            if (strcmp(m.fltCat, "MVFR") == 0)      { desc = "Marginal / Cloudy"; wc = COL_ALT_CRUISE; }
+                            else if (strcmp(m.fltCat, "IFR") == 0)  { desc = "Low vis / Rain or fog"; wc = COL_ERROR; }
+                            else if (strcmp(m.fltCat, "LIFR") == 0) { desc = "Very poor / Dense fog"; wc = COL_ALT_HIGH; }
+                            g_tft.drawFastHLine(22, 118, SCREEN_W - 44, COL_BORDER);
+                            snprintf(ln, sizeof(ln), "Weather: %s (%s)", m.fltCat, desc);
+                            g_tft.setTextColor(wc, COL_BLACK);
+                            g_tft.drawString(ln, 20, 126, 2);
+
+                            if (m.windKt <= 0) strlcpy(ln, "Wind: Calm (0 kt)", sizeof(ln));
+                            else snprintf(ln, sizeof(ln), "Wind: %s deg @ %d kt", m.windDir, static_cast<int>(m.windKt));
+                            g_tft.setTextColor(COL_WHITE, COL_BLACK);
+                            g_tft.drawString(ln, 20, 150, 2);
+
+                            if (m.hasTemp) {
+                                int tf = (static_cast<int>(m.tempC) * 9) / 5 + 32;
+                                snprintf(ln, sizeof(ln), "Temp: %dC (%dF)  Vis: %smi",
+                                         static_cast<int>(m.tempC), tf, m.visib[0] ? m.visib : "--");
+                                g_tft.drawString(ln, 20, 174, 2);
+                            }
+                            if (m.altim > 0.0f) {
+                                if (m.altim > 500.0f) snprintf(ln, sizeof(ln), "Pressure: %.0f hPa", m.altim);
+                                else snprintf(ln, sizeof(ln), "Pressure: %.2f inHg", m.altim);
+                                g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                                g_tft.drawString(ln, 20, 198, 1);
+                            }
+                        } else {
+                            g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                            g_tft.drawString("No live METAR station for this field", 20, 134, 1);
+                        }
+
+                        g_tft.setTextDatum(BC_DATUM);
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                        g_tft.drawString("Tap anywhere to return to radar", SCREEN_W / 2, SCREEN_H - 14, 1);
+
+                        uint32_t opened = millis();
+                        int16_t rx = 0, ry = 0;
+                        while ((millis() - opened) < 18000UL) {
+                            if ((millis() - opened) > 350UL && TouchManager::pollEvent(rx, ry) == TOUCH_TAP) break;
+                            delay(15);
+                        }
+                        g_ui.drawStaticFrame(g_settings, g_tempMuted);
+                    }
+                    break;
+                }
+                case UI_ACTION_EXPAND_TARGET: {
+                    const char* lHex = g_ui.lockedHex();
+                    const AircraftData* ac = nullptr;
+                    if (lHex) {
+                        for (uint16_t i = 0; i < g_snapshot.count; ++i) {
+                            if (strcmp(g_snapshot.aircraft[i].hex, lHex) == 0) {
+                                ac = &g_snapshot.aircraft[i];
+                                break;
+                            }
+                        }
+                    }
+                    if (ac != nullptr) {
+                        const ThemePalette pal = themePaletteFor(g_settings.theme);
+                        bool isMil = (ac->dbFlags & DBFLAG_MILITARY) != 0;
+                        bool infoOk = (g_snapshot.route.fetched && g_snapshot.route.found &&
+                                       ((g_snapshot.route.hex[0] && strcmp(g_snapshot.route.hex, ac->hex) == 0) ||
+                                        strcmp(g_snapshot.route.callsign, ac->callsign) == 0));
+
+                        g_tft.fillScreen(COL_BLACK);
+                        g_tft.drawRoundRect(8, 8, SCREEN_W - 16, SCREEN_H - 16, 8,
+                                            ac->emergency ? COL_EMERGENCY : isMil ? COL_MILITARY : pal.gridOuter);
+
+                        g_tft.setTextDatum(TL_DATUM);
+                        g_tft.setTextColor(ac->emergency ? COL_EMERGENCY : pal.sweepLead, COL_BLACK);
+                        g_tft.drawString(ac->callsign, 20, 16, 4);
+
+                        g_tft.setTextDatum(TR_DATUM);
+                        const char* badge = ac->emergency ? "EMERGENCY!" : ac->watched ? "WATCHED" : isMil ? "MILITARY" : ac->onGround ? "GROUND" : "AIRBORNE";
+                        g_tft.setTextColor(ac->emergency ? COL_EMERGENCY : isMil ? COL_MILITARY : ac->watched ? COL_WATCHED : COL_WHITE, COL_BLACK);
+                        g_tft.drawString(badge, SCREEN_W - 20, 22, 2);
+
+                        char sub[48];
+                        if (infoOk && !g_snapshot.route.isAircraftFallback) {
+                            snprintf(sub, sizeof(sub), "%s -> %s  %s", g_snapshot.route.origin, g_snapshot.route.dest, g_snapshot.route.airline);
+                        } else if (infoOk && g_snapshot.route.model[0]) {
+                            snprintf(sub, sizeof(sub), "%s  %s", g_snapshot.route.model, g_snapshot.route.airline);
+                        } else {
+                            snprintf(sub, sizeof(sub), "Type: %s   Reg: %s   Hex: %s",
+                                     ac->type[0] ? ac->type : "--", ac->reg[0] ? ac->reg : "--", ac->hex);
+                        }
+                        g_tft.setTextDatum(TL_DATUM);
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                        g_tft.drawString(sub, 20, 48, 1);
+                        g_tft.drawFastHLine(20, 62, SCREEN_W - 40, COL_BORDER);
+
+                        char b[36];
+                        float dDisp = (g_settings.units == UNIT_KM) ? (ac->distanceNm * NM_TO_KM) : ac->distanceNm;
+                        float sDisp = (g_settings.units == UNIT_KM) ? (ac->speedKt * KT_TO_KMH) : ac->speedKt;
+
+                        // Left column
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK); g_tft.drawString("ALTITUDE", 20, 72, 1);
+                        if (ac->onGround) strlcpy(b, "GROUND", sizeof(b));
+                        else snprintf(b, sizeof(b), "%ld ft", static_cast<long>(ac->altitudeFt));
+                        g_tft.setTextColor(COL_WHITE, COL_BLACK); g_tft.drawString(b, 20, 84, 2);
+
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK); g_tft.drawString("DISTANCE / BEARING", 20, 110, 1);
+                        snprintf(b, sizeof(b), "%.1f%s %03.0fd%s", dDisp, g_settings.units == UNIT_KM ? "km" : "nm",
+                                 ac->bearingDeg, ac->approaching ? " IN" : "");
+                        g_tft.setTextColor(ac->approaching ? pal.sweepLead : COL_WHITE, COL_BLACK); g_tft.drawString(b, 20, 122, 2);
+
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK); g_tft.drawString("SQUAWK / FLAGS", 20, 148, 1);
+                        snprintf(b, sizeof(b), "%s%s%s", ac->squawk[0] ? ac->squawk : "----",
+                                 isMil ? " MIL" : "", (ac->dbFlags & DBFLAG_INTERESTING) ? " GOV" : "");
+                        g_tft.setTextColor(ac->emergency ? COL_EMERGENCY : COL_WHITE, COL_BLACK); g_tft.drawString(b, 20, 160, 2);
+
+                        // Right column
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK); g_tft.drawString("GROUND SPEED", 174, 72, 1);
+                        snprintf(b, sizeof(b), "%.0f %s", sDisp, g_settings.units == UNIT_KM ? "km/h" : "kt");
+                        g_tft.setTextColor(COL_WHITE, COL_BLACK); g_tft.drawString(b, 174, 84, 2);
+
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK); g_tft.drawString("HEADING / V.SPEED", 174, 110, 1);
+                        snprintf(b, sizeof(b), "%03.0fd %+d", ac->headingDeg, static_cast<int>(ac->vertRateFpm));
+                        g_tft.setTextColor(COL_WHITE, COL_BLACK); g_tft.drawString(b, 174, 122, 2);
+
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK); g_tft.drawString("TYPE / REG", 174, 148, 1);
+                        snprintf(b, sizeof(b), "%s / %s", ac->type[0] ? ac->type : "--", ac->reg[0] ? ac->reg : ac->hex);
+                        g_tft.setTextColor(COL_WHITE, COL_BLACK); g_tft.drawString(b, 174, 160, 2);
+
+                        g_tft.drawFastHLine(20, 186, SCREEN_W - 40, COL_BORDER);
+                        snprintf(b, sizeof(b), "ICAO: %s   Pos: %.4f, %.4f", ac->hex, ac->lat, ac->lon);
+                        g_tft.setTextColor(COL_TEXT_DIM, COL_BLACK);
+                        g_tft.drawString(b, 20, 194, 1);
+
+                        g_tft.setTextDatum(BC_DATUM);
+                        g_tft.drawString("Tap anywhere to return to radar", SCREEN_W / 2, SCREEN_H - 12, 1);
+
+                        uint32_t opened = millis();
+                        int16_t rx = 0, ry = 0;
+                        while ((millis() - opened) < 20000UL) {
+                            if ((millis() - opened) > 350UL && TouchManager::pollEvent(rx, ry) == TOUCH_TAP) break;
+                            delay(15);
+                        }
+                        g_ui.drawStaticFrame(g_settings, g_tempMuted);
+                    }
+                    break;
+                }
                 case UI_ACTION_SHOW_WEATHER: {
                     const MetarInfo& m = g_snapshot.metar;
                     if (m.valid) {

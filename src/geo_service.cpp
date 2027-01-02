@@ -310,4 +310,75 @@ bool findNearestAirports(double homeLat, double homeLon,
     return true;
 }
 
+bool fetchAirportInfo(const char* icaoCode, String& outName, MetarInfo& outMetar) {
+    outName = "";
+    memset(&outMetar, 0, sizeof(outMetar));
+    if (!icaoCode || strlen(icaoCode) != 4 || WiFi.status() != WL_CONNECTED) return false;
+
+    PauseAdsbGuard guard;
+
+    char url[96];
+    snprintf(url, sizeof(url), AVIATION_WEATHER_METAR_FMT, icaoCode);
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(6);
+
+    HTTPClient http;
+    http.useHTTP10(true);
+    http.setConnectTimeout(5000);
+    http.setTimeout(7000);
+    http.setUserAgent(APP_NAME "/" APP_VERSION " (ESP32)");
+
+    if (!http.begin(client, url) || http.GET() != HTTP_CODE_OK) {
+        http.end();
+        return false;
+    }
+
+    JsonDocument filter;
+    filter[0]["icaoId"] = true;
+    filter[0]["name"]   = true;
+    filter[0]["fltCat"] = true;
+    filter[0]["wdir"]   = true;
+    filter[0]["wspd"]   = true;
+    filter[0]["temp"]   = true;
+    filter[0]["visib"]  = true;
+    filter[0]["altim"]  = true;
+
+    JsonDocument doc;
+    http.getStream().setTimeout(0);
+    DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+    http.end();
+
+    if (err || !doc.is<JsonArray>() || doc.as<JsonArray>().size() == 0) return false;
+
+    JsonObject obj = doc[0];
+    outName = obj["name"] | "";
+    strlcpy(outMetar.station, obj["icaoId"] | icaoCode, sizeof(outMetar.station));
+    strlcpy(outMetar.fltCat, obj["fltCat"] | "VFR", sizeof(outMetar.fltCat));
+    outMetar.windKt = static_cast<int16_t>(obj["wspd"] | 0);
+    if (outMetar.windKt <= 0) {
+        strlcpy(outMetar.windDir, "CALM", sizeof(outMetar.windDir));
+    } else if (obj["wdir"].is<int>() || obj["wdir"].is<float>()) {
+        snprintf(outMetar.windDir, sizeof(outMetar.windDir), "%03d", obj["wdir"].as<int>());
+    } else if (obj["wdir"].is<const char*>()) {
+        strlcpy(outMetar.windDir, obj["wdir"].as<const char*>(), sizeof(outMetar.windDir));
+    } else {
+        strlcpy(outMetar.windDir, "VRB", sizeof(outMetar.windDir));
+    }
+    if (obj["temp"].is<float>() || obj["temp"].is<int>()) {
+        outMetar.tempC = static_cast<int16_t>(roundf(obj["temp"].as<float>()));
+        outMetar.hasTemp = true;
+    }
+    if (obj["visib"].is<const char*>()) {
+        strlcpy(outMetar.visib, obj["visib"].as<const char*>(), sizeof(outMetar.visib));
+    } else if (obj["visib"].is<float>() || obj["visib"].is<int>()) {
+        snprintf(outMetar.visib, sizeof(outMetar.visib), "%.1f", obj["visib"].as<float>());
+    }
+    outMetar.altim       = obj["altim"] | 0.0f;
+    outMetar.valid       = true;
+    outMetar.lastFetchMs = millis();
+    return true;
+}
+
 } // namespace GeoService

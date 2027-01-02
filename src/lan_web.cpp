@@ -493,7 +493,7 @@ function drawRadar(){
   ctx.fillStyle=pal[2];ctx.beginPath();ctx.arc(C,C,pr,0,Math.PI*2);ctx.fill();
   // Draw up to 8 added airport markers with 4-anchor collision-free labels!
   const aptStr=(lastStatus.airportsStr||'').trim(),hLat=Number(lastStatus.homeLat||0),hLon=Number(lastStatus.homeLon||0);
-  const aptBoxes=[];
+  const aptBoxes=[];window._apts=[];
   if(aptStr&&(Math.abs(hLat)>0.001||Math.abs(hLon)>0.001)){
     ctx.font='9px monospace';
     aptStr.split(/[;\n]/).slice(0,8).forEach(ent=>{
@@ -501,8 +501,10 @@ function drawRadar(){
       const aLat=parseFloat(m[2]),aLon=parseFloat(m[3]);
       const dLat=(aLat-hLat)*Math.PI/180,dLon=(aLon-hLon)*Math.PI/180,avg=(aLat+hLat)*0.5*Math.PI/180;
       const nNm=dLat*3440.065,eNm=dLon*Math.cos(avg)*3440.065,dist=Math.hypot(eNm,nNm);
+      let brg=Math.atan2(eNm,nNm)*180/Math.PI;if(brg<0)brg+=360;
       if(dist>radNm)return;
       const px=C+(eNm/radNm)*R,py=C-(nNm/radNm)*R;
+      window._apts.push({code:m[1].toUpperCase(),lat:aLat,lon:aLon,dist,brg,px,py});
       ctx.strokeStyle='#ffffff';ctx.lineWidth=1.2;ctx.beginPath();
       ctx.moveTo(px,py-4);ctx.lineTo(px+4,py);ctx.lineTo(px,py+4);ctx.lineTo(px-4,py);ctx.closePath();ctx.stroke();
       const lbl=m[1].toUpperCase(),tw=ctx.measureText(lbl).width+2,th=10;
@@ -538,6 +540,14 @@ function drawRadar(){
 $('radarCanvas').addEventListener('click',e=>{
   const r=$('radarCanvas').getBoundingClientRect(),sx=(e.clientX-r.left)*(320/r.width),sy=(e.clientY-r.top)*(320/r.height);
   let best=null,bd=900;(lastStatus.aircraft||[]).forEach(a=>{const d=(sx-a._px)**2+(sy-a._py)**2;if(d<bd){bd=d;best=a;}});
+  let bestApt=null,bad=256;(window._apts||[]).forEach(ap=>{const d=(sx-ap.px)**2+(sy-ap.py)**2;if(d<bad){bad=d;bestApt=ap;}});
+  if(bestApt&&(!best||bad<bd)){
+    selHex='';
+    const gUrl=`https://www.google.com/maps?q=${bestApt.lat},${bestApt.lon}`;
+    const sUrl=`https://skyvector.com/airport/${encodeURIComponent(bestApt.code)}`;
+    $('selCard').innerHTML=`<b style="color:#fff;font-size:1.05rem">&#9992; Airport ${esc(bestApt.code)}</b><div class="kv"><span>Dist: <b>${bestApt.dist.toFixed(1)} nm</b></span><span>Brg: <b>${Math.round(bestApt.brg)}&deg;</b></span><span>Lat: <b>${bestApt.lat.toFixed(4)}</b></span><span>Lon: <b>${bestApt.lon.toFixed(4)}</b></span></div><div style="margin-top:7px"><a href="${gUrl}" target="_blank" rel="noopener">Google Maps &nearr;</a><a href="${sUrl}" target="_blank" rel="noopener">SkyVector Info &nearr;</a></div>`;
+    return;
+  }
   if(best){selHex=best.hex;showSel();}
 });
 async function loadStatus(){

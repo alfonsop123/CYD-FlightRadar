@@ -1035,7 +1035,7 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
         snprintf(countBuf, sizeof(countBuf), "%u AC %uM", snapshot.count, snapshot.milCount);
     } else {
         snprintf(countBuf, sizeof(countBuf), "%u AC %s%s", snapshot.count,
-                 sourceBadge(settings.sourceMode, snapshot.status, snapshot.activeFeed), sdMounted ? "*" : "");
+                 sourceBadge(settings.sourceMode, snapshot.status, snapshot.activeFeed), sdMounted ? " SD" : "");
     }
     _tft.setTextColor(fgMain, sBg);
     _tft.drawString(countBuf, SIDEBAR_X + 5, 19, 1);
@@ -1189,21 +1189,25 @@ void RadarUI::drawSidebar(const RadarSnapshot& snapshot, const AppSettings& sett
             }
         }
 
-        // Clean nav bar at y=159..174: [1/3 >] / [2/3 >] / [< 3/3] + [X] close
-        char pgBtn[12];
-        if (_detailPage == 0)      strlcpy(pgBtn, "1/3 >", sizeof(pgBtn));
-        else if (_detailPage == 1) strlcpy(pgBtn, "2/3 >", sizeof(pgBtn));
-        else                       strlcpy(pgBtn, "3/3 >", sizeof(pgBtn));
-        _tft.fillRoundRect(SIDEBAR_X + 4, 159, 50, 15, 3, (_activeTheme == THEME_NIGHT) ? 0x2000 : COL_BTN_CFG_BG);
-        _tft.drawRoundRect(SIDEBAR_X + 4, 159, 50, 15, 3, _palette.gridOuter);
+        // Clean 3-button nav bar at y=159..174: [1/3] [+] [X]
+        char pgBtn[8];
+        snprintf(pgBtn, sizeof(pgBtn), "%u/3", static_cast<unsigned>(_detailPage + 1));
+        uint16_t nbBg = (_activeTheme == THEME_NIGHT) ? 0x2000 : COL_BTN_CFG_BG;
+        _tft.fillRoundRect(SIDEBAR_X + 4, 159, 32, 15, 3, nbBg);
+        _tft.drawRoundRect(SIDEBAR_X + 4, 159, 32, 15, 3, _palette.gridOuter);
         _tft.setTextDatum(MC_DATUM);
-        _tft.setTextColor(_palette.sweepLead, (_activeTheme == THEME_NIGHT) ? 0x2000 : COL_BTN_CFG_BG);
-        _tft.drawString(pgBtn, SIDEBAR_X + 29, 167, 1);
+        _tft.setTextColor(_palette.sweepLead, nbBg);
+        _tft.drawString(pgBtn, SIDEBAR_X + 20, 167, 1);
 
-        _tft.fillRoundRect(SIDEBAR_X + 57, 159, 25, 15, 3, 0x4000);
-        _tft.drawRoundRect(SIDEBAR_X + 57, 159, 25, 15, 3, COL_ERROR);
+        _tft.fillRoundRect(SIDEBAR_X + 39, 159, 20, 15, 3, nbBg);
+        _tft.drawRoundRect(SIDEBAR_X + 39, 159, 20, 15, 3, _palette.sweepLead);
+        _tft.setTextColor(COL_WHITE, nbBg);
+        _tft.drawString("+", SIDEBAR_X + 49, 167, 1);
+
+        _tft.fillRoundRect(SIDEBAR_X + 62, 159, 20, 15, 3, 0x4000);
+        _tft.drawRoundRect(SIDEBAR_X + 62, 159, 20, 15, 3, COL_ERROR);
         _tft.setTextColor(COL_WHITE, 0x4000);
-        _tft.drawString("X", SIDEBAR_X + 69, 167, 1);
+        _tft.drawString("X", SIDEBAR_X + 72, 167, 1);
         _tft.setTextDatum(TL_DATUM);
     } else if (_hasLock) {
         _tft.setTextColor(COL_WARN, sBg);
@@ -1487,6 +1491,30 @@ UiAction RadarUI::handleTouch(bool isLongPress, int16_t sx, int16_t sy,
             bestIdx = snapIdx;  // Only one plane near fingertip -> lock it reliably!
         }
 
+        // Check if user tapped directly on an airport diamond (within 16px, closer than nearest plane)
+        int32_t aptBestSq = 16 * 16;
+        int aptHit = -1;
+        float maxRSq = static_cast<float>(settings.radiusNm) * static_cast<float>(settings.radiusNm);
+        for (size_t i = 0; i < MAX_AIRPORTS; ++i) {
+            if (!_airports[i].valid) continue;
+            if ((_airports[i].eastNm * _airports[i].eastNm + _airports[i].northNm * _airports[i].northNm) > maxRSq) continue;
+            float rx = 0.0f, ry = 0.0f;
+            rotatePoint(_airports[i].eastNm, _airports[i].northNm, rx, ry);
+            int16_t ax = static_cast<int16_t>(RADAR_CX + rx * scale);
+            int16_t ay = static_cast<int16_t>(RADAR_CY - ry * scale);
+            int32_t dx = localX - ax;
+            int32_t dy = localY - ay;
+            int32_t dSq = dx * dx + dy * dy;
+            if (dSq <= aptBestSq) {
+                aptBestSq = dSq;
+                aptHit = static_cast<int>(i);
+            }
+        }
+        if (aptHit >= 0 && (bestIdx < 0 || aptBestSq < bestDistSq)) {
+            _selAptIdx = static_cast<int8_t>(aptHit);
+            return UI_ACTION_SHOW_AIRPORT;
+        }
+
         if (bestIdx >= 0) {
             strlcpy(_lockedHex, snapshot.aircraft[bestIdx].hex, sizeof(_lockedHex));
             strlcpy(_lockedCallsign, snapshot.aircraft[bestIdx].callsign, sizeof(_lockedCallsign));
@@ -1508,10 +1536,13 @@ UiAction RadarUI::handleTouch(bool isLongPress, int16_t sx, int16_t sy,
     }
 
     if (_hasLock && hitRect(sx, sy, SIDEBAR_X, 32, SIDEBAR_W, BTN_RANGE_Y - 34)) {
-        // Explicit [X] button closes; tapping anywhere else cycles Page 1 -> 2 -> 3 -> 1 cleanly!
-        if (hitRect(sx, sy, SIDEBAR_X + 55, 155, 31, 22)) {
+        // Explicit [X] closes, [+] or callsign header expands to FULL SCREEN, body cycles 1/3 -> 2/3 -> 3/3!
+        if (hitRect(sx, sy, SIDEBAR_X + 60, 155, 26, 22)) {
             clearSelection();
             return UI_ACTION_TARGET_CLEARED;
+        }
+        if (hitRect(sx, sy, SIDEBAR_X + 37, 155, 23, 22) || sy < 70) {
+            return UI_ACTION_EXPAND_TARGET;
         }
         _detailPage = static_cast<uint8_t>((_detailPage + 1) % 3);
         _sidebarDirty = true;

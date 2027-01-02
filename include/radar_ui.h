@@ -12,6 +12,8 @@ enum UiAction : uint8_t {
     UI_ACTION_TOGGLE_MUTE,
     UI_ACTION_OPEN_CONFIG,
     UI_ACTION_SHOW_WEATHER,
+    UI_ACTION_SHOW_AIRPORT,
+    UI_ACTION_EXPAND_TARGET,
     UI_ACTION_TARGET_SELECTED,
     UI_ACTION_TARGET_CLEARED
 };
@@ -58,6 +60,9 @@ public:
 
     const char* lockedCallsign() const { return _hasLock ? _lockedCallsign : nullptr; }
     const char* lockedHex() const      { return _hasLock ? _lockedHex : nullptr; }
+    const AirportMarker* selectedAirport() const {
+        return (_selAptIdx >= 0 && _selAptIdx < static_cast<int>(MAX_AIRPORTS)) ? &_airports[_selAptIdx] : nullptr;
+    }
 
     void drawSplash(const char* subtitle);
     void drawPortalScreen(const char* apSsid, const char* apIp, bool isFirstBoot);
@@ -87,6 +92,7 @@ private:
     float         _cosLut[360];
 
     AirportMarker _airports[MAX_AIRPORTS];
+    int8_t        _selAptIdx = -1;
     TrailTrack    _trails[MAX_AIRCRAFT];
     uint32_t      _lastTrailStamp = 0;
 
